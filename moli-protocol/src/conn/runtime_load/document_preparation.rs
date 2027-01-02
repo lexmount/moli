@@ -232,11 +232,12 @@ impl<'a> NavigationPreparation<'a> {
             self.body_progress_source = MainDocumentBodyProgressSource::default();
             self.reserved_service_worker_client = None;
         }
+        let redirected = head.was_redirected();
         let response_headers =
             moli_fetch::DocumentHeaders::new(head.headers, &head.network_metadata.document_mime);
         let final_url = head.final_url;
         let main_document_commit = load_inputs
-            .main_document_commit_for_final_url(&final_url, network_error_page.as_ref())
+            .main_document_commit_for_final_url(&final_url, redirected, network_error_page.as_ref())
             .map(Arc::new);
         let ParserBody {
             capture,
@@ -252,7 +253,7 @@ impl<'a> NavigationPreparation<'a> {
             requested_url: self.requested_url.clone(),
             final_url: final_url.clone(),
             navigation_initiator_url: load_inputs.navigation_initiator_url.clone(),
-            redirected: head.redirected,
+            redirected,
             redirect_count: head.redirect_chain.len(),
             response_status: head.status,
             response_headers: headers,

@@ -1206,6 +1206,7 @@ mod tests {
             Ok(ChildDocumentLoadOutcome::Loaded(Box::new(
                 LoadedChildDocument {
                     final_url: Url::parse("https://example.test/child").unwrap(),
+                    redirected: false,
                     unreachable_url: None,
                     policy_container: crate::document_runtime::DocumentPolicyContainer::default(),
                     content_type: Some("text/html".to_owned()),
@@ -1234,6 +1235,7 @@ mod tests {
                 NavigationMainResource::without_request_observation(
                     crate::types::LoadedPopupDocument {
                         final_url: Url::parse("https://example.test/popup").unwrap(),
+                        redirected: false,
                         unreachable_url: None,
                         policy_container: crate::document_runtime::DocumentPolicyContainer::default(
                         ),

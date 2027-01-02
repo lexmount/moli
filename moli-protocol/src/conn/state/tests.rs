@@ -1248,6 +1248,7 @@ fn navigation_history_seed_entry_preserves_pending_update() {
             browsing_context_group: None,
         },
         Some(&url::Url::parse("https://example.test/reloaded").unwrap()),
+        false,
     );
 
     let (current_index, entries) = history.snapshot();

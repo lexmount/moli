@@ -579,7 +579,13 @@ impl PageScriptHost {
                 if let Some(entry) = self.child_browsing_contexts.get_mut(&handle) {
                     entry.restore_navigation_entry_seed_from_committed();
                 }
-                self.sync_existing_child_browsing_context_window_state(scope, handle);
+                // A pending reload never replaced the current Window's history.
+                if !matches!(
+                    pending.session_history.commit,
+                    moli_page_types::SessionHistoryCommit::Reload(_)
+                ) {
+                    self.sync_existing_child_browsing_context_window_state(scope, handle);
+                }
                 self.reject_replaced_service_worker_child_client_navigation(
                     handle,
                     "Cannot navigate to URL.".to_owned(),
@@ -649,13 +655,7 @@ impl PageScriptHost {
                     };
                 };
                 entry.set_document_permissions_policy(permissions_policy);
-                entry.commit_pending_child_document_load(
-                    &pending,
-                    &final_url,
-                    loaded.unreachable_url.as_ref(),
-                    &loaded.policy_container,
-                    sandbox,
-                );
+                entry.commit_pending_child_document_load(&pending, &loaded, sandbox);
                 let resource_was_cached = loaded
                     .document_network
                     .as_ref()
@@ -1640,6 +1640,7 @@ fn child_document_load_outcome_from_response(
         network_metadata: head.network_metadata.clone(),
     };
     // Keep the transport facts above even when the parser receives a generated Document.
+    let redirected = head.was_redirected();
     let (head, body_bytes, final_url, unreachable_url) = match outcome.prepare(&navigation_url) {
         NavigationAction::Document(DocumentInput::Response) => {
             let bytes = body
@@ -1722,6 +1723,7 @@ fn child_document_load_outcome_from_response(
     Ok(ChildDocumentLoadOutcome::Loaded(Box::new(
         LoadedChildDocument {
             final_url,
+            redirected,
             unreachable_url,
             policy_container,
             content_type,

@@ -11,6 +11,8 @@ use moli_session_history::{
 pub struct BrowserHistoryUpdate {
     pub operation: BrowserHistoryOperation,
     pub position: SessionHistoryPosition,
+    /// Set from the response at commit, including redirects back to the target.
+    pub redirected: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,10 +45,10 @@ impl DocumentSequence {
         }
     }
 
-    /// A traversal restores a specific history item, including its fragment.
-    /// A changed destination discards the saved page state.
-    pub fn for_traversal(previous: &str, destination: Option<&url::Url>) -> Self {
-        if destination.is_some_and(|url| url.as_str() == previous) {
+    /// A traversal loses the saved page state on the first redirect, even
+    /// when the final URL (including its fragment) matches the original item.
+    pub fn for_traversal(previous: &str, destination: Option<&url::Url>, redirected: bool) -> Self {
+        if !redirected && destination.is_some_and(|url| url.as_str() == previous) {
             Self::Preserve
         } else {
             Self::Replace

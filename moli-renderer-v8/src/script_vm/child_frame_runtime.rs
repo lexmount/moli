@@ -499,6 +499,11 @@ impl ScriptVm {
     /// consume it once, freeze its source Document and command cause, and stop
     /// relying on protocol to pull mutable Page state in a later turn.
     pub(crate) fn publish_pending_document_location_navigation(&mut self) -> anyhow::Result<bool> {
+        use crate::runtime::{
+            RendererDocumentSourcedTopLevelLocationNavigation, RendererOwnerAction,
+            RendererPendingTopLevelHistoryTraversal,
+        };
+
         let Some(pending) = self.take_pending_document_location_navigation() else {
             return Ok(false);
         };
@@ -508,22 +513,38 @@ impl ScriptVm {
             )
         })?;
         let runtime_command_cause = pending.runtime_command_cause;
-        let history_mutation = match pending.entry_seed.as_ref() {
-            Some(seed)
-                if matches!(
-                    seed.session_history.commit,
-                    SessionHistoryCommit::Replace | SessionHistoryCommit::Reload(_)
-                ) =>
-            {
-                NavigationHistoryMutation::Replace
-            }
-            Some(_) => NavigationHistoryMutation::Push,
-            None => pending
-                .history_mutation
-                .unwrap_or(NavigationHistoryMutation::Push),
-        };
-        let action = crate::runtime::RendererOwnerAction::TopLevelLocationNavigation(
-            crate::runtime::RendererDocumentSourcedTopLevelLocationNavigation::
+        let history = pending
+            .entry_seed
+            .as_ref()
+            .map(|seed| &seed.session_history);
+        let action = if let Some(history) = history
+            && matches!(history.commit, SessionHistoryCommit::Traverse(_))
+        {
+            // A Navigation API traversal carries an exact joint step. Resolve
+            // it against the live cursor only when the browser takes over.
+            let Some(delta) = history.target_step.and_then(|step| {
+                self._context_host
+                    .borrow_mut()
+                    .session_histories
+                    .get_mut(None)
+                    .delta_to(step)
+            }) else {
+                return Ok(false);
+            };
+            RendererOwnerAction::TopLevelHistoryTraversal(RendererPendingTopLevelHistoryTraversal {
+                delta,
+            })
+        } else {
+            let history_mutation = match history.map(|history| history.commit) {
+                Some(SessionHistoryCommit::Replace | SessionHistoryCommit::Reload(_)) => {
+                    NavigationHistoryMutation::Replace
+                }
+                Some(_) => NavigationHistoryMutation::Push,
+                None => pending
+                    .history_mutation
+                    .unwrap_or(NavigationHistoryMutation::Push),
+            };
+            let request = RendererDocumentSourcedTopLevelLocationNavigation::
                 new_with_request_and_runtime_command_cause(
                     source_document,
                     pending.url.to_string(),
@@ -538,8 +559,9 @@ impl ScriptVm {
                 .with_navigation_source(
                     pending.navigation_initiator,
                     pending.initial_document_environment,
-                ),
-        );
+                );
+            RendererOwnerAction::TopLevelLocationNavigation(request)
+        };
         anyhow::ensure!(
             self._context_host
                 .borrow()

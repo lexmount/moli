@@ -1027,24 +1027,188 @@ async fn auxiliary_initial_history_stays_provisional_until_document_navigation()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn reload_preserves_same_document_traversal_unless_redirected_to_another_resource() {
-    let (fixture, _server) = spawn_dedicated_fixture_server(
-        Router::new()
+async fn child_reload_commits_to_the_entry_pushed_while_waiting_for_headers() {
+    use axum::http::StatusCode;
+    use axum::response::{Html, IntoResponse};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::sync::Notify;
+
+    for fail in [true, false] {
+        let requested = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let started = requested.clone();
+        let gate = release.clone();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let router = Router::new()
+            .route("/", get(|| async { Html(r#"<iframe src="/a"></iframe>"#) }))
             .route(
-                "/redirect",
-                get(|| async { axum::response::Redirect::temporary("/a") }),
+                "/a",
+                get(move || {
+                    let attempt = requests.fetch_add(1, Ordering::SeqCst);
+                    let started = started.clone();
+                    let gate = gate.clone();
+                    async move {
+                        if attempt == 1 {
+                            started.notify_one();
+                            gate.notified().await;
+                            if fail {
+                                return (
+                                    StatusCode::NOT_FOUND,
+                                    [("content-disposition", "attachment")],
+                                    "error",
+                                )
+                                    .into_response();
+                            }
+                        }
+                        let policy = if attempt == 1 {
+                            "no-referrer"
+                        } else {
+                            "strict-origin-when-cross-origin"
+                        };
+                        (
+                            [("cache-control", "no-store"), ("referrer-policy", policy)],
+                            Html(format!("<title>a{attempt}</title>")),
+                        )
+                            .into_response()
+                    }
+                }),
+            );
+        let (fixture, _fixture) = spawn_dedicated_fixture_server(router, "pending-child-reload");
+        let (addr, server) = spawn_test_protocol_server().await;
+        let (mut browser, _) = connect_async(discover_browser_websocket_url(addr).await.unwrap())
+            .await
+            .unwrap();
+        let id = create_dynamic_target(&mut browser, 1).await;
+        let mut page = connect_dynamic_page(addr, &id).await;
+        send_cdp_command(&mut page, 1, "Page.enable", None, json!({})).await;
+        navigate_dynamic_page_and_wait_for_load(&mut page, 2, &format!("http://{fixture}/")).await;
+        let before = evaluate_window_name_probe(
+            &mut page,
+            3,
+            r#"
+            frames[0].history.replaceState(1, '');
+            window.keys = [frames[0].navigation.currentEntry.key];
+            window.outgoing = frames[0].navigation.activation;
+            frames[0].location.reload();
+            history.length
+        "#,
+        )
+        .await;
+        timeout(Duration::from_secs(5), requested.notified())
+            .await
+            .unwrap();
+        let unchanged = evaluate_window_name_probe(
+            &mut page,
+            4,
+            r#"
+            frames[0].history.pushState(2, '', '/b');
+            keys.push(frames[0].navigation.currentEntry.key);
+            frames[0].navigation.activation === outgoing
+        "#,
+        )
+        .await;
+        assert_eq!(unchanged, json!(true));
+        if !fail {
+            evaluate_window_name_probe(&mut page, 5, r#"
+                frames[0].addEventListener('pagehide', () => { frames[0].history.scrollRestoration = 'manual' })
+            "#).await;
+        }
+        release.notify_one();
+        let length = before.as_u64().unwrap() + 1;
+        let view = r#"(() => {
+            const doc = document.querySelector('iframe').contentDocument;
+            if (!doc) return null;
+            const w = frames[0], nav = w.navigation;
+            return [doc.title, w.history.state, history.length, keys.indexOf(nav.currentEntry.key),
+                    keys.indexOf(nav.activation?.from?.key), nav.entries().map(e => e.sameDocument)];
+        })()"#;
+        if fail {
+            wait_for_value(
+                &mut page,
+                "document.querySelector('iframe').contentDocument === null",
+                json!(true),
             )
-            .fallback(get(|uri: axum::http::Uri| async move {
-                axum::response::Html(format!("<title>{}</title>", uri.path()))
-            })),
-        "history-reload",
-    );
+            .await;
+        } else {
+            wait_for_value(
+                &mut page,
+                view,
+                json!(["a1", null, length, 1, 1, [false, true]]),
+            )
+            .await;
+            assert_eq!(
+                evaluate_window_name_probe(
+                    &mut page,
+                    6,
+                    "frames[0].navigation.entries()[0].url === location.origin + '/a'",
+                )
+                .await,
+                json!(true)
+            );
+        }
+        evaluate_window_name_probe(&mut page, 7, "history.back()").await;
+        wait_for_value(
+            &mut page,
+            view,
+            json!(["a2", 1, length, 0, 1, [true, false]]),
+        )
+        .await;
+        evaluate_window_name_probe(&mut page, 8, "history.forward()").await;
+        wait_for_value(
+            &mut page,
+            view,
+            json!(["a3", null, length, 1, 0, [false, true]]),
+        )
+        .await;
+        abort_test_cdp_server(server).await;
+    }
+}
+
+fn history_redirect_routes() -> Router {
+    use axum::http::StatusCode;
+    use axum::response::{Html, IntoResponse, Redirect};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let first = Arc::new(AtomicBool::new(true));
+    Router::new()
+        .route("/redirect", get(|| async { Redirect::temporary("/a") }))
+        .route("/go", get(|| async { Redirect::temporary("/d") }))
+        .route(
+            "/round",
+            get(move || {
+                let redirect = first.swap(false, Ordering::Relaxed);
+                async move {
+                    if redirect {
+                        (StatusCode::FOUND, [("location", "/auth")]).into_response()
+                    } else {
+                        Html("<title>/round</title>").into_response()
+                    }
+                }
+            }),
+        )
+        .route(
+            "/auth",
+            get(|| async { (StatusCode::FOUND, [("location", "/round")]) }),
+        )
+        .fallback(get(|uri: axum::http::Uri| async move {
+            Html(format!("<title>{}</title>", uri.path()))
+        }))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reload_preserves_same_document_traversal_unless_redirected_to_another_resource() {
+    let (fixture, _server) =
+        spawn_dedicated_fixture_server(history_redirect_routes(), "history-reload");
     let (addr, server) = spawn_test_protocol_server().await;
     let (mut browser, _) = connect_async(discover_browser_websocket_url(addr).await.unwrap())
         .await
         .unwrap();
     // A redirect back to /a gives the two entries equal URLs and distinct documents.
-    for (destination, final_path, same) in [("/b", "/b", true), ("/redirect", "/a", false)] {
+    for (destination, final_path, same) in [
+        ("/b", "/b", true),
+        ("/redirect", "/a", false),
+        ("/round", "/round", true),
+    ] {
         let id = create_dynamic_target(&mut browser, 1).await;
         let mut page = connect_dynamic_page(addr, &id).await;
         send_cdp_command(&mut page, 1, "Page.enable", None, json!({})).await;
@@ -1056,6 +1220,7 @@ async fn reload_preserves_same_document_traversal_unless_redirected_to_another_r
                 r#"window.oldRealm = true;
                    history.replaceState({{draft:1}}, '', '/a');
                    history.pushState({{draft:2}}, '', '{destination}');
+                   history.scrollRestoration = 'manual';
                    navigation.updateCurrentEntry({{state:7}});
                    navigation.entries().slice(-2).map(e => e.key)"#
             ),
@@ -1071,8 +1236,8 @@ async fn reload_preserves_same_document_traversal_unless_redirected_to_another_r
         .await;
         let draft = same.then_some(2);
         assert_eq!(
-            evaluate_window_name_probe(&mut page, 5, "window.marker = 42; [history.state?.draft, navigation.currentEntry.getState(), navigation.currentEntry.key, navigation.entries().at(-2).sameDocument]").await,
-            json!([draft, 7, keys[1], same])
+            evaluate_window_name_probe(&mut page, 5, "window.marker = 42; [history.state?.draft, navigation.currentEntry.getState(), navigation.currentEntry.key, navigation.entries().at(-2).sameDocument, history.scrollRestoration]").await,
+            json!([draft, 7, keys[1], same, if same { "manual" } else { "auto" }])
         );
         let history =
             send_cdp_command(&mut page, 6, "Page.getNavigationHistory", None, json!({})).await;
@@ -1097,30 +1262,33 @@ async fn reload_preserves_same_document_traversal_unless_redirected_to_another_r
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn redirected_traversal_replaces_the_item_and_keeps_both_history_neighbors() {
-    check_redirected_traversal(false).await;
+    check_redirected_traversal("/go", "/d", false, "history.back()").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn redirected_traversal_discards_page_state_even_when_the_url_returns_to_the_target() {
+    for back in [
+        "history.back()",
+        "navigation.back(); undefined",
+        "navigation.traverseTo(navigation.entries().at(-2).key); undefined",
+    ] {
+        check_redirected_traversal("/round", "/round", false, back).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn redirected_traversal_keeps_joint_steps_in_sync() {
-    check_redirected_traversal(true).await;
+    check_redirected_traversal("/go", "/d", true, "history.back()").await;
 }
 
-async fn check_redirected_traversal(child_step: bool) {
+async fn check_redirected_traversal(target: &str, final_path: &str, child_step: bool, back: &str) {
     let (fixture, _server) = spawn_dedicated_fixture_server(
-        Router::new()
-            .route(
-                "/a",
-                get(|| async {
-                    axum::response::Html(r#"<title>/a</title><iframe src="/i"></iframe>"#)
-                }),
-            )
-            .route(
-                "/go",
-                get(|| async { axum::response::Redirect::temporary("/d") }),
-            )
-            .fallback(get(|uri: axum::http::Uri| async move {
-                axum::response::Html(format!("<title>{}</title>", uri.path()))
-            })),
+        history_redirect_routes().route(
+            "/a",
+            get(|| async {
+                axum::response::Html(r#"<title>/a</title><iframe src="/i"></iframe>"#)
+            }),
+        ),
         "history-redirect",
     );
     let (addr, server) = spawn_test_protocol_server().await;
@@ -1137,7 +1305,8 @@ async fn check_redirected_traversal(child_step: bool) {
         3,
         &format!(
             r#"history.replaceState(1, '');
-               history.pushState(2, '', '/go');
+               history.pushState(2, '', '{target}');
+               history.scrollRestoration = 'manual';
                navigation.updateCurrentEntry({{state: 3}});
                {identity}"#
         ),
@@ -1148,18 +1317,18 @@ async fn check_redirected_traversal(child_step: bool) {
             .await;
     }
     navigate_dynamic_page_and_wait_for_load(&mut page, 4, &format!("http://{fixture}/c")).await;
-    evaluate_window_name_probe(&mut page, 5, "history.back()").await;
-    wait_for_value(&mut page, "document.title", json!("/d")).await;
+    evaluate_window_name_probe(&mut page, 5, back).await;
+    wait_for_value(&mut page, "document.title", json!(final_path)).await;
     let redirected = evaluate_window_name_probe(&mut page, 6, identity).await;
     assert_ne!(redirected[0], before[0]);
     assert_ne!(redirected[1], before[1]);
     let state = r#"[
         history.state, navigation.currentEntry.getState(),
-        navigation.entries().at(-3).sameDocument, navigation.canGoForward
+        navigation.entries().at(-3).sameDocument, navigation.canGoForward, history.scrollRestoration
     ]"#;
     assert_eq!(
         evaluate_window_name_probe(&mut page, 7, state).await,
-        json!([null, null, false, true])
+        json!([null, null, false, true, "auto"])
     );
 
     let messages =
@@ -1170,7 +1339,7 @@ async fn check_redirected_traversal(child_step: bool) {
     for step in first..=index {
         assert_eq!(
             history["entries"][step]["url"],
-            format!("http://{fixture}/d")
+            format!("http://{fixture}{final_path}")
         );
     }
     let back = send_cdp_command(
@@ -1189,7 +1358,7 @@ async fn check_redirected_traversal(child_step: bool) {
     )
     .await;
     evaluate_window_name_probe(&mut page, 10, "history.forward()").await;
-    wait_for_value(&mut page, "document.title", json!("/d")).await;
+    wait_for_value(&mut page, "document.title", json!(final_path)).await;
     assert_eq!(
         evaluate_window_name_probe(&mut page, 11, identity).await,
         redirected

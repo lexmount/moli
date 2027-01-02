@@ -348,13 +348,14 @@ impl PageTargetHost {
         &mut self,
         page_snapshot: (String, String),
     ) {
-        self.record_loaded_page_navigation_history_with_group(page_snapshot, None);
+        self.record_loaded_page_navigation_history_with_group(page_snapshot, None, false);
     }
 
     pub(crate) fn record_loaded_page_navigation_history_with_group(
         &mut self,
         page_snapshot: (String, String),
         group: Option<moli_core::page::RendererBrowsingContextGroup>,
+        redirected: bool,
     ) {
         let mut entry = self
             .navigation_history
@@ -363,8 +364,11 @@ impl PageTargetHost {
         if !self.navigation_history.is_pending_reload() {
             self.document.clear_display_title();
         }
-        self.navigation_history
-            .record_loaded_entry(entry, self.document.fragment_source_url());
+        self.navigation_history.record_loaded_entry(
+            entry,
+            self.document.fragment_source_url(),
+            redirected,
+        );
     }
 
     pub(crate) fn record_session_history_update(

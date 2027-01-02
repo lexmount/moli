@@ -5,13 +5,14 @@ use super::{
     PageScriptHost, child_documents::CompletedFrameOwnerResourceTiming,
 };
 use crate::{
+    context_bootstrap::HistoryDestination,
     document_runtime::{DocumentPolicyContainer, DocumentSandboxPolicy, DomHandle},
     frame_owner_model::{
         ChildFrameOwnerSnapshot, FrameDocumentTaskOwner, FrameId, FrameRealmId, FrameScriptJob,
         FrameScriptJobKind,
     },
     service_worker_runtime::ServiceWorkerClientId,
-    types::ServiceWorkerClientNavigateContinuation,
+    types::{LoadedChildDocument, ServiceWorkerClientNavigateContinuation},
 };
 use moli_page_types::{
     SessionHistoryCommit,
@@ -368,30 +369,23 @@ impl ChildBrowsingContextEntry {
     pub(super) fn commit_pending_child_document_load(
         &mut self,
         pending: &super::child_documents::PendingChildDocumentNavigation,
-        final_url: &Url,
-        unreachable_url: Option<&Url>,
-        policy_container: &ChildDocumentPolicyContainer,
+        loaded: &LoadedChildDocument,
         sandbox: DocumentSandboxPolicy,
     ) {
-        self.set_live_url_bootstrap(final_url.clone());
+        self.set_live_url_bootstrap(loaded.final_url.clone());
         self.clear_document_runtime_state();
         // Unload handlers can refresh the outgoing entry after the loader has
         // detached. The operation belongs to the navigation that won admission.
         self.navigation_entry_seed
             .session_history
             .clone_from(&pending.session_history);
-        crate::context_bootstrap::HistoryDestination::new(final_url, unreachable_url)
-            .apply_to(&mut self.navigation_entry_seed);
-        self.apply_loaded_referrer_policy_to_current_document(
-            policy_container.referrer_policy.clone(),
-        );
         self.apply_loaded_document_policy(
-            policy_container,
+            &loaded.policy_container,
             sandbox,
             pending.document_credentialless,
             pending.credentialless_storage_nonce,
         );
-        self.commit_current_navigation_entry_seed();
+        self.commit_current_navigation_entry_seed(Some(loaded));
     }
 
     pub(super) fn commit_child_document_after_failed_async_start(
@@ -408,7 +402,7 @@ impl ChildBrowsingContextEntry {
         self.set_document_credentialless_state(credentialless, credentialless_storage_nonce);
         self.set_document_sandbox_policy(sandbox);
         self.sync_document_policy_from_snapshot(snapshot);
-        self.commit_current_navigation_entry_seed();
+        self.commit_current_navigation_entry_seed(None);
     }
 
     pub(super) fn commit_new_child_document(
@@ -427,7 +421,7 @@ impl ChildBrowsingContextEntry {
         if let Some(snapshot) = snapshot {
             self.sync_document_policy_from_snapshot(snapshot);
         }
-        self.commit_current_navigation_entry_seed();
+        self.commit_current_navigation_entry_seed(None);
     }
 
     pub(super) fn cached_snapshot(&self) -> Option<ChildBrowsingContextSnapshot> {
@@ -543,7 +537,24 @@ impl ChildBrowsingContextEntry {
         self.committed_navigation_entry_seed.clone()
     }
 
-    pub(super) fn commit_current_navigation_entry_seed(&mut self) {
+    fn commit_current_navigation_entry_seed(&mut self, loaded: Option<&LoadedChildDocument>) {
+        let seed = &mut self.navigation_entry_seed;
+        if matches!(seed.session_history.commit, SessionHistoryCommit::Reload(_)) {
+            seed.activation =
+                child_navigation_current_entry(seed).map(NavigationActivationSeed::reload);
+        }
+        if let Some(loaded) = loaded {
+            HistoryDestination::new(
+                &loaded.final_url,
+                loaded.unreachable_url.as_ref(),
+                loaded.redirected,
+            )
+            .apply_to(seed);
+            // Only entries in the final document group share the new policy.
+            self.apply_loaded_referrer_policy_to_current_document(
+                loaded.policy_container.referrer_policy.clone(),
+            );
+        }
         self.committed_navigation_entry_seed = self.navigation_entry_seed.clone();
     }
 
@@ -620,11 +631,16 @@ impl ChildBrowsingContextEntry {
         let pending_reload = matches!(pending.commit, SessionHistoryCommit::Reload(_))
             && self.has_pending_window_state();
         let updates_outgoing_document = same_document_update
-            && entry_seed.session_history.commit == SessionHistoryCommit::Attach
-            && (pending_traversal || pending_reload);
-        if updates_outgoing_document {
-            // State changes in the outgoing Document cannot overwrite a pending
-            // history operation, even when a reload targets the same entry.
+            && entry_seed.session_history.commit == SessionHistoryCommit::Attach;
+        if updates_outgoing_document && pending_reload {
+            // Reload replaces the current slot. A pushState while the response
+            // is pending can move that slot and truncate the forward list.
+            self.navigation_entry_seed
+                .entries
+                .clone_from(&entry_seed.entries);
+            self.navigation_entry_seed.current_index = entry_seed.current_index;
+        } else if updates_outgoing_document && pending_traversal {
+            // A traversal has already selected a particular destination key.
             if let Some(updated) = child_navigation_current_entry(&entry_seed) {
                 self.update_retained_entry(|entry| {
                     if entry.key == updated.key && entry.document_id == updated.document_id {

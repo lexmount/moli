@@ -197,6 +197,7 @@ impl TargetNavigationHistoryState {
         };
         BrowserHistoryUpdate {
             operation,
+            redirected: false,
             position: SessionHistoryPosition::new(index, length)
                 .expect("browser session history position must be valid"),
         }
@@ -470,6 +471,7 @@ impl TargetNavigationHistoryState {
         &mut self,
         mut entry: PageNavigationHistoryEntry,
         destination: Option<&url::Url>,
+        redirected: bool,
     ) {
         self.initial_auxiliary_document_entry = false;
         match self.pending_update.take() {
@@ -514,7 +516,11 @@ impl TargetNavigationHistoryState {
                 if let Some(index) = self.entries.iter().position(|entry| entry.id == entry_id) =>
             {
                 let sequence = sequence.unwrap_or_else(|| {
-                    DocumentSequence::for_traversal(&self.entries[index].url, destination)
+                    DocumentSequence::for_traversal(
+                        &self.entries[index].url,
+                        destination,
+                        redirected,
+                    )
                 });
                 self.restore_entry(index, entry, sequence, None);
             }
@@ -702,7 +708,7 @@ mod tests {
                 state.mark_viewport_commit(commit, position);
                 let entry = state.entry_for_page_snapshot((url.to_owned(), String::new()));
                 // The viewport can publish a commit before its URL watch is delivered.
-                state.record_loaded_entry(entry, None);
+                state.record_loaded_entry(entry, None, false);
                 state.refresh_current_entry_title("updated".to_owned());
                 let (index, entries) = state.snapshot();
                 assert_eq!((index, entries.len()), (2, 4));

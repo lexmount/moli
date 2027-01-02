@@ -22,6 +22,11 @@ pub(crate) fn apply_local_window_location_navigation<'s>(
     };
     let previous_entry = navigation_current_entry(scope, owner);
     let current_navigation_index = navigation_current_entry_index(scope, owner).unwrap_or(0);
+    let is_child =
+        super::super::navigation_window::child_browsing_context_handle_for_runtime_owner(
+            scope, owner,
+        )
+        .is_some();
 
     match kind {
         LocationNavigationKind::Assign => {
@@ -38,11 +43,7 @@ pub(crate) fn apply_local_window_location_navigation<'s>(
             );
             assign_document_to_entry(scope, owner, next_entry, resolved);
             let _ = push_history_entry(scope, history, next_entry);
-            if super::super::navigation_window::child_browsing_context_handle_for_runtime_owner(
-                scope, owner,
-            )
-            .is_none()
-            {
+            if !is_child {
                 super::super::session_history::commit(
                     scope,
                     owner,
@@ -71,11 +72,7 @@ pub(crate) fn apply_local_window_location_navigation<'s>(
             assign_document_to_entry(scope, owner, entry, resolved);
             replace_history_entry(scope, history, entry);
             cache_current_history_state(scope, history, state);
-            if super::super::navigation_window::child_browsing_context_handle_for_runtime_owner(
-                scope, owner,
-            )
-            .is_none()
-            {
+            if !is_child {
                 super::super::session_history::commit(
                     scope,
                     owner,
@@ -90,6 +87,9 @@ pub(crate) fn apply_local_window_location_navigation<'s>(
                 Some("replace"),
             );
         }
+        // A child reload is only queued here. Its outgoing Window keeps its
+        // activation until a new document actually commits.
+        LocationNavigationKind::Reload if is_child => {}
         LocationNavigationKind::Reload => {
             // A redirected reload replaces the current destination in place.
             // Reuse the traversal rules for the entry and its activation.

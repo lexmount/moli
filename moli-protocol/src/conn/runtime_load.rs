@@ -2584,7 +2584,7 @@ impl CdpConnection {
         let fetch_subresource_interception_classes = load_inputs.fetch_subresource_interception;
         let page_storage = load_inputs.page_storage_handles();
         let main_document_commit = load_inputs
-            .main_document_commit_for_final_url(&requested_url, None)
+            .main_document_commit_for_final_url(&requested_url, false, None)
             .map(Arc::new);
         let built = self
             .navigation_engine_for_load_inputs_mut(load_inputs)
@@ -2843,11 +2843,11 @@ impl CdpConnection {
         let response_cookie_reports = response_head.cookie_set_reports.clone();
         let response_from_cache = response_head.from_cache;
         let network_metadata = response_head.network_metadata.clone();
-        let redirected = response_head.redirected;
+        let redirected = response_head.was_redirected();
         let redirect_chain = response_head.redirect_chain;
         let page_storage = load_inputs.page_storage_handles();
         let main_document_commit = load_inputs
-            .main_document_commit_for_final_url(&final_url, None)
+            .main_document_commit_for_final_url(&final_url, redirected, None)
             .map(Arc::new);
         let built = self
             .navigation_engine_for_load_inputs_mut(&load_inputs)

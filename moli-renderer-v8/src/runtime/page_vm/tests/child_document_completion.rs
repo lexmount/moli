@@ -922,6 +922,7 @@ pub(super) fn stale_loaded_completion(
         Ok(ChildDocumentLoadOutcome::Loaded(Box::new(
             LoadedChildDocument {
                 final_url: Url::parse(request_url).expect("final URL"),
+                redirected: false,
                 unreachable_url: None,
                 policy_container: crate::document_runtime::DocumentPolicyContainer::default(),
                 content_type: Some("text/html".to_owned()),

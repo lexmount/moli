@@ -2747,7 +2747,11 @@ impl PageScriptHost {
                 let unreachable_url = loaded.unreachable_url.map(|url| {
                     popup_document_final_url_with_request_fragment(url, &pending.target_url)
                 });
-                let destination = HistoryDestination::new(&final_url, unreachable_url.as_ref());
+                let destination = HistoryDestination::new(
+                    &final_url,
+                    unreachable_url.as_ref(),
+                    loaded.redirected,
+                );
                 let history_seed = match &pending.history {
                     PendingPopupHistory::Initial => {
                         Some(moli_page_types::initial_navigation_history_seed(
@@ -5086,6 +5090,7 @@ async fn decode_popup_navigation_response(
     (mut head, body): (ResponseHead, ResponseBody),
     mut unreachable_url: Option<Url>,
 ) -> Result<Option<LoadedPopupDocument>> {
+    let redirected = head.was_redirected();
     let (outcome, body) = NavigationPlan::for_main(&mut head)
         .response_body(body)
         .await?;
@@ -5115,6 +5120,7 @@ async fn decode_popup_navigation_response(
         DocumentPolicyContainer::from_navigation_response_headers(&head.headers, &head.final_url);
     Ok(Some(LoadedPopupDocument {
         final_url: head.final_url,
+        redirected,
         policy_container,
         content_type,
         character_set: character_set.to_owned(),

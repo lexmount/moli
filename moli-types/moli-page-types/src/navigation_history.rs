@@ -78,6 +78,16 @@ pub struct NavigationActivationSeed {
     pub navigation_type: Option<String>,
 }
 
+impl NavigationActivationSeed {
+    pub fn reload(current: &NavigationHistorySerializedEntry) -> Self {
+        Self {
+            entry: current.clone(),
+            from: Some(current.clone()),
+            navigation_type: Some("reload".to_owned()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NavigationTraversalSeedCandidate {
     pub target_url: Url,
@@ -419,10 +429,10 @@ pub fn reload_navigation_seed(
     entries: Vec<NavigationHistorySerializedEntry>,
     current_index: u32,
 ) -> Option<NavigationHistoryEntrySeed> {
-    let current_entry = entries
+    let activation = entries
         .iter()
         .find(|entry| entry.history_index == current_index)
-        .cloned()?;
+        .map(NavigationActivationSeed::reload)?;
     Some(NavigationHistoryEntrySeed {
         session_history: crate::SessionHistorySeed {
             commit: crate::SessionHistoryCommit::Reload(crate::DocumentSequence::Preserve),
@@ -430,11 +440,7 @@ pub fn reload_navigation_seed(
         },
         entries,
         current_index,
-        activation: Some(NavigationActivationSeed {
-            entry: current_entry.clone(),
-            from: Some(current_entry),
-            navigation_type: Some("reload".to_owned()),
-        }),
+        activation: Some(activation),
     })
 }
 

@@ -125,9 +125,8 @@ impl LoadedFollowedLocationNavigation {
             Self::NoDocument | Self::Download(_) => None,
             Self::StreamingDocument { resource, .. } => {
                 let response = resource.fetch_result.response();
-                response
-                    .redirected
-                    .then_some(HistoryDestination::Document(&response.final_url))
+                (response.redirected || !response.redirect_chain.is_empty())
+                    .then_some(HistoryDestination::Redirected(&response.final_url))
             }
             Self::ExternalDocument {
                 requested_url,
@@ -141,7 +140,7 @@ impl LoadedFollowedLocationNavigation {
                         target.unwrap_or(requested_url),
                     ))
                 } else {
-                    target.map(HistoryDestination::Document)
+                    target.map(HistoryDestination::Redirected)
                 }
             }
         }
@@ -1433,7 +1432,11 @@ impl PageVm {
                 .transpose()?;
             self.vm_mut().capture_history_for_browser_commit(
                 crate::context_bootstrap::BrowserHistoryCommit {
-                    destination: HistoryDestination::new(&request.final_url, unreachable.as_ref()),
+                    destination: HistoryDestination::new(
+                        &request.final_url,
+                        unreachable.as_ref(),
+                        history.redirected,
+                    ),
                     update: history,
                 },
             )?

@@ -216,11 +216,17 @@ impl TargetNavigationLoadInputs {
     pub(crate) fn main_document_commit_for_final_url(
         &self,
         final_url: &Url,
+        redirected: bool,
         network_error_page: Option<&NetworkErrorPageNavigation>,
     ) -> Option<RendererMainDocumentCommit> {
         self.main_document_commit_seed.as_ref().map(|seed| {
             let mut commit = seed.resolve(final_url, network_error_page);
-            commit.browser_history = self.browser_history;
+            commit.browser_history =
+                self.browser_history
+                    .map(|history| moli_page_types::BrowserHistoryUpdate {
+                        redirected,
+                        ..history
+                    });
             commit
         })
     }
@@ -936,6 +942,7 @@ impl PageTargetHost {
         renderer_page: crate::conn::RendererPageResidenceIdentity,
         document: moli_core::RendererDocumentLifecycleIdentity,
         url: &Url,
+        redirected: bool,
     ) {
         let group = self.window_identity().name().group();
         if self.navigation_history.recorded_document == Some((renderer_page, document.document)) {
@@ -948,6 +955,7 @@ impl PageTargetHost {
         self.record_loaded_page_navigation_history_with_group(
             (url.to_string(), String::new()),
             Some(group),
+            redirected,
         );
         self.navigation_history.recorded_document = Some((renderer_page, document.document));
     }
@@ -1168,7 +1176,10 @@ impl CdpConnection {
             .map(|(page, binding)| (page, binding.renderer_document_identity()));
         host.commit_loaded_navigation_document_state(main_document_commit, target_url);
         if let Some((page, document)) = prepared_source {
-            host.record_native_navigation_history(page, document, target_url);
+            let redirected = main_document_commit
+                .browser_history
+                .is_some_and(|history| history.redirected);
+            host.record_native_navigation_history(page, document, target_url, redirected);
         }
         Some(())
     }
@@ -2759,7 +2770,8 @@ impl CdpConnection {
             .and_then(|_| host.document.title.take());
         host.navigation_history
             .mark_viewport_commit(commit, position);
-        host.record_native_navigation_history(page, document, url);
+        // The viewport already supplied the resolved document sequence.
+        host.record_native_navigation_history(page, document, url, false);
         if let Some(title) = adopted_title {
             host.commit_document_title(title);
         }
@@ -3062,6 +3074,7 @@ mod tests {
                     page,
                     document,
                     &Url::parse("about:blank").unwrap(),
+                    false,
                 );
             let after = conn
                 .target_session_owner_navigation_history_snapshot_for_owner(&owner)

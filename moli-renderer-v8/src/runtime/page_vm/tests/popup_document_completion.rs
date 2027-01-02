@@ -79,6 +79,7 @@ fn loaded_popup_completion(
         Ok(PopupDocumentLoadOutcome::Loaded(Box::new(
             NavigationMainResource::without_request_observation(LoadedPopupDocument {
                 final_url: Url::parse(final_url).expect("popup completion final URL"),
+                redirected: false,
                 policy_container: crate::document_runtime::DocumentPolicyContainer::default(),
                 content_type: Some("text/html".to_owned()),
                 character_set: "UTF-8".to_owned(),

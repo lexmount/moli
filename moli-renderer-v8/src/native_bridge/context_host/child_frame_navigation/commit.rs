@@ -429,6 +429,18 @@ impl PageScriptHost {
                 entry_snapshot.pending_download_policy,
             ),
         );
+        // Reload has no provisional history change to display. Reinstalling
+        // the outgoing view here would replace its live JS objects.
+        if commit_result
+            .as_ref()
+            .is_some_and(|result| result.state == ChildDocumentCommitState::Pending)
+            && matches!(
+                entry_snapshot.session_history_seed().commit,
+                moli_page_types::SessionHistoryCommit::Reload(_)
+            )
+        {
+            return commit_result;
+        }
         self.sync_existing_child_browsing_context_window_state(scope, handle);
         commit_result
     }

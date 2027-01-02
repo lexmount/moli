@@ -199,6 +199,11 @@ pub struct ResponseHead {
 }
 
 impl ResponseHead {
+    /// Interception can supply the earlier hops separately from the last response.
+    pub fn was_redirected(&self) -> bool {
+        self.redirected || !self.redirect_chain.is_empty()
+    }
+
     pub fn select_document_mime(&mut self) -> Option<Arc<MimeType>> {
         self.network_metadata.document_mime.select(&self.headers)
     }

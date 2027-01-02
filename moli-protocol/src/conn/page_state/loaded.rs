@@ -192,6 +192,7 @@ impl PageTargetHost {
             page.document_title(),
             history_url,
             page.final_url().as_str() == NETWORK_ERROR_PAGE_URL,
+            page.navigation_redirected(),
             (
                 crate::conn::RendererPageResidenceIdentity::from_page(&page),
                 document,
@@ -217,6 +218,7 @@ impl PageTargetHost {
         committed_document_title: String,
         history_url: &Url,
         is_error_document: bool,
+        redirected: bool,
         native_source: (
             crate::conn::RendererPageResidenceIdentity,
             moli_core::RendererDocumentLifecycleIdentity,
@@ -262,6 +264,7 @@ impl PageTargetHost {
             self.record_loaded_page_navigation_history_with_group(
                 (history_url.to_string(), committed_document_title.clone()),
                 Some(browsing_context_group),
+                redirected,
             );
         }
         self.navigation_history.recorded_document = Some(history_document);
@@ -313,6 +316,7 @@ impl PageTargetHost {
             .expect("validated Page must remain resident");
         let title = page.document_title();
         let is_error_document = page.final_url().as_str() == NETWORK_ERROR_PAGE_URL;
+        let redirected = page.navigation_redirected();
         let committed_document_post_response_continuation =
             page.take_committed_document_post_response_continuation();
         self.commit_loaded_document_protocol_state(
@@ -320,6 +324,7 @@ impl PageTargetHost {
             title,
             history_url,
             is_error_document,
+            redirected,
             (expected.renderer_page, document),
             browsing_context_group,
         );

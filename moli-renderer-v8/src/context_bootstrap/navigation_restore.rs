@@ -16,17 +16,22 @@ use url::Url;
 #[derive(Clone, Copy)]
 pub(crate) enum HistoryDestination<'a> {
     Document(&'a Url),
+    Redirected(&'a Url),
     ErrorPage(&'a Url),
 }
 
 impl<'a> HistoryDestination<'a> {
-    pub(crate) fn new(url: &'a Url, unreachable_url: Option<&'a Url>) -> Self {
-        unreachable_url.map_or(Self::Document(url), Self::ErrorPage)
+    pub(crate) fn new(url: &'a Url, unreachable_url: Option<&'a Url>, redirected: bool) -> Self {
+        match unreachable_url {
+            Some(failed) => Self::ErrorPage(failed),
+            None if redirected => Self::Redirected(url),
+            None => Self::Document(url),
+        }
     }
 
     pub(crate) fn url(self) -> &'a Url {
         match self {
-            Self::Document(url) | Self::ErrorPage(url) => url,
+            Self::Document(url) | Self::Redirected(url) | Self::ErrorPage(url) => url,
         }
     }
 
@@ -41,10 +46,23 @@ impl<'a> HistoryDestination<'a> {
             return;
         };
         let destination = match self {
-            Self::Document(url) if url.as_str() == entry.url => return,
-            Self::Document(url) => Some(url),
+            Self::Document(url) | Self::Redirected(url) => Some(url),
             Self::ErrorPage(_) => None,
         };
+        let same_url = self.url().as_str() == entry.url;
+        if let SessionHistoryCommit::Traverse(sequence) = &mut seed.session_history.commit {
+            *sequence = DocumentSequence::for_traversal(
+                &entry.url,
+                destination,
+                matches!(self, Self::Redirected(_)),
+            );
+            if *sequence == DocumentSequence::Preserve {
+                return;
+            }
+        } else if same_url && destination.is_some() {
+            // A reload can retain the same resource after a round trip.
+            return;
+        }
         let same_origin = Url::parse(&entry.url)
             .is_ok_and(|previous| moli_url::same_origin(&previous, self.url()));
         let replace_identity = match &mut seed.session_history.commit {
@@ -53,12 +71,8 @@ impl<'a> HistoryDestination<'a> {
                 entry.history_state = None;
                 !same_origin
             }
-            SessionHistoryCommit::Traverse(sequence) => {
-                *sequence = DocumentSequence::for_traversal(&entry.url, destination);
-                // Redirects discard the target's saved page state even within
-                // one origin. An error at the same URL keeps its retry slot.
-                self.url().as_str() != entry.url
-            }
+            // Only an error at the original URL keeps its retry slot.
+            SessionHistoryCommit::Traverse(_) => destination.is_some() || !same_url,
             SessionHistoryCommit::Attach
             | SessionHistoryCommit::Push
             | SessionHistoryCommit::Replace => false,
@@ -79,6 +93,7 @@ impl<'a> HistoryDestination<'a> {
         ) {
             entry.document_id = moli_session_history::NavigationHistoryDocumentId::allocate();
             entry.scroll_offset = None;
+            entry.scroll_restoration = moli_history::ScrollRestoration::Auto;
             // The snapshot already points at the selected step. Replacing
             // that entry must not move the cursor or truncate Forward.
             if let Some(history) = seed.session_history.traversable.as_mut() {
