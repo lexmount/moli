@@ -24,6 +24,7 @@ use crate::{
     document_runtime::{DomHandle, EventTargetHandle},
     frame_owner_model::DocumentId,
     native_bridge::context_host::ChildBrowsingContextBootstrap,
+    native_bridge::document::XHTML_NS,
     native_bridge::{CurrentInputEvent, InputNavigationPolicy, navigation_policy_from_event},
     runtime::RendererDocumentLifecycleIdentity,
 };
@@ -1967,11 +1968,17 @@ fn anchor_click_default_action(
     user_initiated: bool,
     pending_child_navigations_before_default: &[(DomHandle, ChildBrowsingContextBootstrap)],
 ) -> Option<RendererPendingDownloadActivation> {
-    // Click listeners can move the link. Only HTML anchors may navigate while disconnected.
+    // Click listeners can move the link or change its editing host. Check
+    // the link itself here, even when a descendant received the click.
     let runtime = unsafe { &*runtime_ptr };
-    if !runtime.dom_host().is_html_element_named(handle, "a")
-        && !runtime.dom_host().is_connected(handle)
-    {
+    let dom = runtime.dom_host();
+    let link = dom.element(handle)?;
+    if !dom.is_connected(handle) {
+        // Only HTML anchors may navigate while disconnected.
+        if !link.is_html_element("a") {
+            return None;
+        }
+    } else if link.namespace() == XHTML_NS && dom.is_content_editable(handle) {
         return None;
     }
     let url = parsed_hyperlink_url(runtime, handle)?;
