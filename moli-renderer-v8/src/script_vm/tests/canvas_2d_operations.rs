@@ -119,3 +119,34 @@ fn composite_operations_restore_after_erasing_part_of_a_row() {
         .unwrap();
     assert_eq!(result, "0,0,0,0|255,0,0,255|source-over");
 }
+
+#[test]
+fn negative_source_width_crops_before_applying_the_destination_transform() {
+    let mut vm = new_parsed_test_vm("https://canvas.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const canvas = document.createElement('canvas');
+  canvas.width = 4;
+  canvas.height = 2;
+  const ctx = canvas.getContext('2d');
+  const pixel = x => Array.from(ctx.getImageData(x, 0, 1, 1).data);
+
+  const source = document.createElement('canvas');
+  source.width = 2;
+  source.height = 1;
+  const paint = source.getContext('2d');
+  paint.fillStyle = 'red';
+  paint.fillRect(0, 0, 1, 1);
+  paint.fillStyle = 'blue';
+  paint.fillRect(1, 0, 1, 1);
+  ctx.translate(1, 0);
+  ctx.drawImage(source, 2, 0, -2, 1, 0, 0, 2, 1);
+  return [0, 1, 2, 3].map(pixel).join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "0,0,0,0|255,0,0,255|0,0,255,255|0,0,0,0");
+}
