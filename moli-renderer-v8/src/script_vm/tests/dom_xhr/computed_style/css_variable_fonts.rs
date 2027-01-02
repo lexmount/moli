@@ -60,3 +60,31 @@ fn css_variable_fonts_resolve_cascade_and_reset_with_font_shorthand() {
         "true"
     );
 }
+
+#[test]
+fn font_alternate_values_can_be_copied_between_detached_elements() {
+    let mut vm = new_parsed_test_vm("https://typed-om.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const a = document.createElement('span');
+  const b = document.createElement('span');
+  const property = 'font-variant-alternates';
+  a.style.fontVariantAlternates = 'historical-forms';
+  const keyword = a.attributeStyleMap.get(property);
+  a.style.fontVariantAlternates = 'styleset(alt)';
+  const functional = a.attributeStyleMap.get(property);
+  b.attributeStyleMap.set(property, functional);
+  a.attributeStyleMap.set(property, keyword);
+  return [keyword.value, functional.constructor === CSSStyleValue,
+    b.style.fontVariantAlternates, a.style.fontVariantAlternates].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "historical-forms|true|styleset(alt)|historical-forms"
+    );
+}
