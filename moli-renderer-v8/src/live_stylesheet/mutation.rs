@@ -766,7 +766,7 @@ impl LiveStylesheet {
             return None;
         };
         let ancestor_path_len = rule_path.len().saturating_sub(1);
-        Some(Self::rule_mutation_for_cascade(
+        Some(self.rule_mutation_for_cascade(
             rule,
             self.css_rule_ancestors_at_path(&rule_path[..ancestor_path_len])?,
             change_kind,
@@ -779,32 +779,70 @@ impl LiveStylesheet {
         parent_path: &[usize],
         change_kind: RuleChangeKind,
     ) -> Option<LiveStylesheetRuleMutation> {
-        Some(Self::rule_mutation_for_cascade(
+        Some(self.rule_mutation_for_cascade(
             rule,
             self.css_rule_ancestors_at_path(parent_path)?,
             change_kind,
         ))
     }
 
+    fn affects_scope_root(&self, rule: &CssRule) -> bool {
+        if matches!(rule, CssRule::NestedDeclarations(_)) {
+            return true;
+        }
+        let guard = self.stylesheet.shared_lock.read();
+        let mut pending: smallvec::SmallVec<[_; 4]> = smallvec::smallvec![rule];
+        while let Some(group) = pending.pop() {
+            // Nested style and scope rules have their own targets.
+            if !matches!(
+                group,
+                CssRule::Media(_)
+                    | CssRule::Container(_)
+                    | CssRule::Supports(_)
+                    | CssRule::LayerBlock(_)
+                    | CssRule::Document(_)
+            ) {
+                continue;
+            }
+            for child in group.children(&guard) {
+                if matches!(child, CssRule::NestedDeclarations(_)) {
+                    return true;
+                }
+                pending.push(child);
+            }
+        }
+        false
+    }
+
     fn rule_mutation_for_cascade(
+        &self,
         rule: CssRule,
         ancestors: Vec<CssRule>,
         change_kind: RuleChangeKind,
     ) -> LiveStylesheetRuleMutation {
-        if matches!(&rule, CssRule::NestedDeclarations(_))
-            && let Some(style_index) = ancestors
-                .iter()
-                .rposition(|ancestor| matches!(ancestor, CssRule::Style(_)))
+        // Nested declarations apply to the nearest style selector or scope
+        // root. Groups such as @media forward that target to their children.
+        if let Some(index) = ancestors
+            .iter()
+            .rposition(|rule| matches!(rule, CssRule::Style(_) | CssRule::Scope(_)))
         {
-            // Nested declarations inherit their selector from the nearest
-            // enclosing style rule. Stylo therefore does not collect ordinary
-            // element invalidations from the declaration rule itself. Report
-            // the effective declaration change on that selector-bearing rule.
-            return LiveStylesheetRuleMutation::new(
-                ancestors[style_index].clone(),
-                ancestors[..style_index].to_vec(),
-                RuleChangeKind::StyleRuleDeclarations,
-            );
+            let owner = &ancestors[index];
+            let kind = match owner {
+                CssRule::Scope(_) if self.affects_scope_root(&rule) => {
+                    Some(RuleChangeKind::Generic)
+                }
+                CssRule::Style(_) if matches!(rule, CssRule::NestedDeclarations(_)) => {
+                    Some(RuleChangeKind::StyleRuleDeclarations)
+                }
+                _ => None,
+            };
+            if let Some(kind) = kind {
+                return LiveStylesheetRuleMutation::new(
+                    owner.clone(),
+                    ancestors[..index].to_vec(),
+                    kind,
+                );
+            }
         }
         LiveStylesheetRuleMutation::new(rule, ancestors, change_kind)
     }
