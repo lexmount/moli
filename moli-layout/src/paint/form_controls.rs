@@ -3,9 +3,14 @@
 
 use std::{fmt::Debug, hash::Hash};
 
-use style::values::{computed::Appearance, generics::color::ColorOrAuto};
+use style::{
+    properties::ComputedValues,
+    values::{computed::Appearance, generics::color::ColorOrAuto},
+};
 
-use super::{composite_canvas_background, geometry::canonical_shape};
+use super::{
+    composite_canvas_background, gauge_controls::project_gauge_control, geometry::canonical_shape,
+};
 use crate::{
     LayoutBox, LayoutElementCategory, LayoutFormControlKind, LayoutInputControlKind, LayoutRect,
     LayoutTransform2D, PaintBrush, PaintColor, PaintCornerRadii, PaintFragment, PaintLineCap,
@@ -16,6 +21,7 @@ use crate::{
 pub(super) fn project_form_control_appearance<N>(
     layout_box: &LayoutBox<N>,
     rect: LayoutRect,
+    content_box: LayoutRect,
     transform: LayoutTransform2D,
     snapshot: &mut PaintSnapshot,
 ) where
@@ -28,6 +34,15 @@ pub(super) fn project_form_control_appearance<N>(
         return;
     };
     if !semantics.is_replaced() || rect.width <= 0.0 || rect.height <= 0.0 {
+        return;
+    }
+    if matches!(
+        kind,
+        LayoutFormControlKind::Input(LayoutInputControlKind::Range)
+            | LayoutFormControlKind::Progress
+            | LayoutFormControlKind::Meter
+    ) {
+        project_gauge_control(layout_box, kind, rect, content_box, transform, snapshot);
         return;
     }
     let LayoutFormControlKind::Input(
@@ -68,22 +83,9 @@ pub(super) fn project_form_control_appearance<N>(
     if checked
         && !disabled
         && let Some(style) = computed
-        && let ColorOrAuto::Color(color) = style.clone_accent_color()
+        && let Some(author_accent) = author_accent_color(style, dark)
     {
-        accent = absolute_paint_color(color.resolve_to_absolute(&style.clone_color()));
-        // Use the CSS Canvas of this control's used scheme, even on colored pages.
-        if accent.alpha < 1.0 {
-            // Chromium composites with 8-bit alpha before choosing the mark color.
-            accent = composite_canvas_background(
-                PaintColor::new(
-                    accent.red.clamp(0.0, 1.0),
-                    accent.green.clamp(0.0, 1.0),
-                    accent.blue.clamp(0.0, 1.0),
-                    (accent.alpha * 255.0).round() / 255.0,
-                ),
-                super::system_canvas_color(dark),
-            );
-        }
+        accent = author_accent;
         // Blink switches schemes for the checkmark or the radio's inner ring
         // only if the current scheme lacks contrast and the other improves it.
         let contrast = accent.contrast_ratio(surface);
@@ -161,4 +163,27 @@ pub(super) fn project_form_control_appearance<N>(
         dash_offset: 0.0,
         transform,
     }));
+}
+
+/// `accent-color` as Chromium uses it for a native control.
+pub(super) fn author_accent_color(style: &ComputedValues, dark: bool) -> Option<PaintColor> {
+    let ColorOrAuto::Color(color) = style.clone_accent_color() else {
+        return None;
+    };
+    let accent = absolute_paint_color(color.resolve_to_absolute(&style.clone_color()));
+    if accent.alpha >= 1.0 {
+        return Some(accent);
+    }
+
+    // Use the CSS Canvas of this control's used scheme, even on colored pages.
+    // Chromium composites with 8-bit alpha before choosing the mark color.
+    Some(composite_canvas_background(
+        PaintColor::new(
+            accent.red.clamp(0.0, 1.0),
+            accent.green.clamp(0.0, 1.0),
+            accent.blue.clamp(0.0, 1.0),
+            (accent.alpha * 255.0).round() / 255.0,
+        ),
+        super::system_canvas_color(dark),
+    ))
 }

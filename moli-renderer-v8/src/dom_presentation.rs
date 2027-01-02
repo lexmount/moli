@@ -3,10 +3,15 @@
 
 use std::borrow::Cow;
 
+use moli_dom::forms::{
+    InputType, MeterGaugeRegion, meter_element_values, progress_element_values,
+    range_input_position,
+};
 use moli_layout::{
     ChildBoxPolicy, LayoutDisplay, LayoutElementCategory, LayoutFormControlData,
-    LayoutFormControlKind, LayoutInputControlKind, LayoutListData, LayoutListRole, LayoutNamespace,
-    LayoutReplacedKind, LayoutTableRole, html_display_contents_is_none,
+    LayoutFormControlKind, LayoutGauge, LayoutGaugePosition, LayoutGaugeRegion,
+    LayoutInputControlKind, LayoutListData, LayoutListRole, LayoutNamespace, LayoutReplacedKind,
+    LayoutTableRole, html_display_contents_is_none,
 };
 
 use crate::{
@@ -154,10 +159,57 @@ pub(crate) fn form_control_data(
         columns: optional_positive_u16_attribute(element, "cols", 1, 65_535).unwrap_or(20),
         rows: optional_positive_u16_attribute(element, "rows", 1, 65_535).unwrap_or(2),
         checked: element.checked(),
-        disabled: element.attribute("disabled").is_some(),
+        disabled: host.dom().is_disabled_form_control(node),
         multiple: element.attribute("multiple").is_some(),
+        gauge: control_gauge(element),
         ..LayoutFormControlData::default()
     }
+}
+
+/// What a range input, a `<progress>` or a `<meter>` shows.
+fn control_gauge(element: &Element) -> Option<LayoutGauge> {
+    if element.is_html_input() {
+        if element.input_type() != InputType::Range {
+            return None;
+        }
+        let position = range_input_position(
+            &element.input_value(),
+            element.attribute("min"),
+            element.attribute("max"),
+        );
+        return Some(LayoutGauge {
+            position: Some(LayoutGaugePosition::new(position)),
+            ..LayoutGauge::default()
+        });
+    }
+    if element.is_html_element("progress") {
+        let values = progress_element_values(element.attribute("value"), element.attribute("max"));
+        return Some(LayoutGauge {
+            // Without a value the position is negative.
+            position: (values.position >= 0.0).then(|| LayoutGaugePosition::new(values.position)),
+            ..LayoutGauge::default()
+        });
+    }
+    if !element.is_html_element("meter") {
+        return None;
+    }
+
+    let values = meter_element_values(
+        element.attribute("value"),
+        element.attribute("min"),
+        element.attribute("max"),
+        element.attribute("low"),
+        element.attribute("high"),
+        element.attribute("optimum"),
+    );
+    Some(LayoutGauge {
+        position: Some(LayoutGaugePosition::new(values.position)),
+        region: match values.gauge_region {
+            MeterGaugeRegion::Optimum => LayoutGaugeRegion::Optimum,
+            MeterGaugeRegion::Suboptimum => LayoutGaugeRegion::Suboptimum,
+            MeterGaugeRegion::EvenLessGood => LayoutGaugeRegion::EvenLessGood,
+        },
+    })
 }
 
 pub(crate) fn is_list_container(element: &Element) -> bool {
