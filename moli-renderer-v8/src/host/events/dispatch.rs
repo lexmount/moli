@@ -105,17 +105,24 @@ impl EventPath<'_> {
         event_type: Option<&EventType>,
     ) -> Result<PublicEventDispatchResult, String> {
         unsafe { &*host }.debug_assert_not_in_structural_mutation("public event dispatch");
+        let mut listeners = ListenerDispatch::new(scope, host);
         if let EventTargetHandle::Node(node) = self.dispatch_target
             && unsafe { &*host }
                 .document_execution_context_for_node(node)
                 .is_none()
         {
-            return Ok(PublicEventDispatchResult {
-                canceled_before_dispatch: true,
-                default_prevented: state.boolean(scope, "defaultPrevented"),
-            });
+            // HTML still fires a synchronous beforetoggle when hiding a
+            // showing popover after its document lost its browsing context.
+            listeners.retained_document = event_type
+                .filter(|name| name.is_type("beforetoggle") && state.trusted(scope))
+                .and_then(|_| unsafe { &*host }.hiding_popover_document(node));
+            if listeners.retained_document.is_none() {
+                return Ok(PublicEventDispatchResult {
+                    canceled_before_dispatch: true,
+                    default_prevented: state.boolean(scope, "defaultPrevented"),
+                });
+            }
         }
-        let listeners = ListenerDispatch::new(scope, host);
         let target_object = event_target_object(scope, host, self.dispatch_target)?;
         let event_type = event_type.ok_or_else(|| {
             "Failed to execute 'dispatchEvent': event type is required.".to_owned()

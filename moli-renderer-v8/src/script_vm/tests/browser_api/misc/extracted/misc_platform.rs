@@ -334,6 +334,82 @@ fn retired_document_popovers_keep_opening_state_until_hide_or_adoption() {
     );
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn retained_popover_close_dispatches_beforetoggle_to_live_listeners() {
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    for navigate in [false, true] {
+        let mut vm = new_storage_page_task_executor_test_vm_with_loader(
+            "https://retained-popover.test/",
+            &loader,
+        );
+        vm.eval(
+            r#"
+            const root = document.documentElement || document.appendChild(document.createElement('html'));
+            const body = document.body || root.appendChild(document.createElement('body'));
+            const frame = document.createElement('iframe');
+            let loaded = '';
+            frame.onload = () => { loaded = frame.contentDocument.body.textContent; };
+            frame.srcdoc = '<!doctype html><body>first';
+            body.appendChild(frame);
+            "#,
+        )
+        .unwrap();
+        advance_page_task_executor_until_eval_equals(
+            &mut vm,
+            &loader,
+            "loaded",
+            "first",
+            "popover frame load",
+        )
+        .await;
+        vm.eval(
+            r#"
+            const doc = frame.contentDocument;
+            const popover = doc.body.appendChild(doc.createElement('div'));
+            popover.popover = 'manual';
+            popover.showPopover();
+            const log = [];
+            popover.addEventListener('beforetoggle',
+              frame.contentWindow.Function('e', 'e.target.dataset.stale = "yes"'));
+            "#,
+        )
+        .unwrap();
+        if navigate {
+            vm.eval("frame.srcdoc = '<!doctype html><body>replacement'")
+                .unwrap();
+            advance_page_task_executor_until_eval_equals(
+                &mut vm,
+                &loader,
+                "loaded",
+                "replacement",
+                "replacement frame load",
+            )
+            .await;
+        } else {
+            vm.eval("frame.remove()").unwrap();
+        }
+        let result = vm
+            .eval(
+                r#"
+            doc.addEventListener('beforetoggle', () => log.push('capture'), true);
+            popover.addEventListener('beforetoggle', e => {
+              log.push([e.oldState, e.newState, e.isTrusted, e.cancelable, e.target === popover]);
+              popover.hidePopover();
+            });
+            const synthetic = popover.dispatchEvent(new ToggleEvent('beforetoggle'));
+            popover.hidePopover();
+            popover.hidePopover();
+            JSON.stringify([synthetic, log, popover.hasAttribute('data-stale')])
+            "#,
+            )
+            .unwrap();
+        assert_eq!(
+            result, r#"[false,["capture",["open","closed",true,false,true]],false]"#,
+            "navigate={navigate}"
+        );
+    }
+}
+
 #[test]
 fn popover_dismissal_observes_document_open_order_across_closed_shadow_roots() {
     let mut vm = new_storage_html_test_vm("https://popover-document-order.test/");

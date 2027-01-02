@@ -102,6 +102,12 @@ impl PageScriptHost {
         discard_idle_popover_state(self, document);
     }
 
+    pub(crate) fn hiding_popover_document(&self, handle: DomHandle) -> Option<DomHandle> {
+        let document = self.dom_host().owner_document_handle(handle)?;
+        let (target, options) = self.document_popovers.get(&document)?.hiding.last()?;
+        (*target == handle && options.fire_events).then_some(document)
+    }
+
     fn remove_popover_from_stack(&mut self, document: DomHandle, handle: DomHandle) {
         let Some(state) = self.document_popovers.get_mut(&document) else {
             return;

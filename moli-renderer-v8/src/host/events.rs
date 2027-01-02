@@ -212,7 +212,8 @@ fn event_callback_view<'s>(
     Some(EventCallbackView { receiver, event })
 }
 
-pub(crate) fn invoke_prepared_event_callback<'s>(
+fn invoke_prepared_event_callback<'s>(
+    dispatch: &ListenerDispatch,
     scope: &mut v8::PinScope<'s, '_>,
     host_ptr: *mut PageScriptHost,
     invocation_target_in_shadow_tree: bool,
@@ -233,11 +234,8 @@ pub(crate) fn invoke_prepared_event_callback<'s>(
         let scope = &mut v8::ContextScope::new(scope, context);
         let catch = std::pin::pin!(v8::TryCatch::new(scope));
         let scope = &mut catch.init();
-        // The current native ownerDocument supplies a Node's execution
-        // context. Its wrapper can have been created in another Window or
-        // adopted there, and an inert Document need not have a frame.
         let node_context = if let EventTargetHandle::Node(node) = target {
-            Some(unsafe { &*host_ptr }.node_event_execution_context(scope, node)?)
+            Some(dispatch.node_context(scope, host_ptr, node)?)
         } else {
             None
         };
@@ -459,6 +457,7 @@ pub(crate) struct ListenerDispatch {
     host: *mut PageScriptHost,
     moves: Rc<ListenerMoves>,
     start: usize,
+    retained_document: Option<DomHandle>,
 }
 
 impl Drop for ListenerDispatch {
@@ -483,7 +482,32 @@ impl ListenerDispatch {
             });
         let start = moves.entries.borrow().len();
         moves.depth.set(moves.depth.get() + 1);
-        Self { host, moves, start }
+        Self {
+            host,
+            moves,
+            start,
+            retained_document: None,
+        }
+    }
+
+    fn node_context<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        host_ptr: *mut PageScriptHost,
+        node: DomHandle,
+    ) -> Option<v8::Local<'s, v8::Context>> {
+        let host = unsafe { &*host_ptr };
+        // A retained document has no Window to project into. Use the
+        // calling script's context only for this synchronous dispatch.
+        if let Some(document) = self.retained_document
+            && self.host == host_ptr
+            && host.dom_host().owner_document_handle(node) == Some(document)
+        {
+            return scope.get_incumbent_context();
+        }
+        // Even after adoption, use the current native ownerDocument.
+        // The wrapper may have been created in another Window.
+        host.node_event_execution_context(scope, node)
     }
 
     pub(crate) fn node_adopted(
@@ -759,6 +783,7 @@ fn invoke_listener_phase<'s>(
                 format!("{event_type} listener")
             };
             let returned = invoke_prepared_event_callback(
+                dispatch,
                 scope,
                 host_ptr,
                 invocation_target_in_shadow_tree,
