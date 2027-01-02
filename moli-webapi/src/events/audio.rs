@@ -180,9 +180,9 @@ fn audio_event_constructor<'s>(
         webidl::throw_error(scope, &error);
         return;
     }
-    web_api_interfaces::initialize(scope, state, kind.name())
-        .expect("value event brand should initialize");
-    if initialize_event_wrapper(scope, args.this(), state).is_some() {
+    let interface = web_api_interfaces::descriptor(kind.name())
+        .expect("event constructor must have a registered interface");
+    if initialize_event_wrapper(scope, args.this(), state, interface).is_some() {
         rv.set(args.this().into());
     }
 }
@@ -227,8 +227,8 @@ fn new_native_audio_event<'s>(
     state: v8::Local<'s, v8::Object>,
     kind: AudioEventKind,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    web_api_interfaces::initialize(scope, state, kind.name()).ok()?;
-    let event = super::new_event_wrapper(scope, state)?;
+    let event =
+        super::new_event_wrapper(scope, state, web_api_interfaces::descriptor(kind.name())?)?;
     super::mark_event_trusted(scope, event);
     Some(event)
 }

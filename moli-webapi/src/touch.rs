@@ -67,7 +67,7 @@ struct TouchPrototypeDeclaration {
 }
 
 #[derive(WebApiObject)]
-#[webapi(interface = web_api_interfaces::TouchEvent)]
+#[webapi(plain)]
 struct TouchEventObjectDeclaration<'scope> {
     #[webapi(slot = TOUCH_EVENT_TOUCHES_SLOT)]
     touches: v8::Local<'scope, v8::Object>,

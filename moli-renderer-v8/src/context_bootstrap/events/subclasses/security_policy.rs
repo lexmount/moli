@@ -42,6 +42,5 @@ pub(crate) fn initialize_native_security_policy_violation_event<'s>(
         status_code: fields.status_code.try_into().unwrap_or_default(),
         violated_directive: text(fields.violated_directive),
     }
-    .initialize_snapshot(scope, event)?;
-    crate::web_api_interfaces::initialize(scope, event, "SecurityPolicyViolationEvent").ok()
+    .initialize_snapshot(scope, event)
 }

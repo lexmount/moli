@@ -139,9 +139,6 @@ fn dispatched_font_face_set_load_event<'s>(
 ) -> v8::Local<'s, v8::Object> {
     let event = crate::context_bootstrap::new_event_state(scope);
     initialize_event_object(scope, event, event_type, false, false);
-    web_api_interfaces::FontFaceSetLoadEvent::DESCRIPTOR
-        .initialize(scope, event)
-        .expect("font loading events should carry their native interface brand");
     let mut values = Vec::new();
     if let Some(fontfaces) = fontfaces {
         for index in 0..fontfaces.length() {
@@ -157,7 +154,12 @@ fn dispatched_font_face_set_load_event<'s>(
         FONT_FACE_SET_LOAD_EVENT_FONTFACES_SLOT,
         fontfaces.into(),
     );
-    crate::context_bootstrap::new_event_wrapper(scope, event).expect("FontFaceSetLoadEvent wrapper")
+    crate::context_bootstrap::new_event_wrapper(
+        scope,
+        event,
+        web_api_interfaces::FontFaceSetLoadEvent::DESCRIPTOR,
+    )
+    .expect("FontFaceSetLoadEvent wrapper")
 }
 
 pub(super) fn dispatch_font_face_set_event<'s>(

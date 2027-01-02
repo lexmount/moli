@@ -203,7 +203,7 @@ fn event_in_realm<'s>(
         wrapper
     } else {
         let scope = &mut v8::ContextScope::new(scope, context);
-        new_event_wrapper(scope, backing)?
+        moli_webapi::events::project_event_wrapper(scope, event)?
     };
     Some(wrapper)
 }

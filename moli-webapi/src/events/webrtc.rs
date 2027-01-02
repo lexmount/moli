@@ -234,9 +234,7 @@ fn initialize_event<'s, T: WebIdlDictionarySerialize<'s>>(
     let state = new_event_state(scope);
     initialize_event_object_with_type(scope, state, event_type, init.bubbles, init.cancelable);
     payload.initialize_snapshot(scope, state)?;
-    interface.initialize(scope, state).ok()?;
-    initialize_event_wrapper(scope, wrapper, state)?;
-    Some(())
+    initialize_event_wrapper(scope, wrapper, state, interface)
 }
 
 fn event_member_getter<'s>(
