@@ -597,6 +597,7 @@ struct TypeRegistry {
     shells: OnceCell<v8::Global<v8::FunctionTemplate>>,
     constructors: Vec<ConstructorTemplates>,
     factories: NativeTemplates,
+    private: Vec<PrivateTemplate>,
     payloads: Vec<(usize, NativeTemplates)>,
     handles: NativeTemplates,
     handle_roots: Vec<usize>,
@@ -771,6 +772,7 @@ fn registry<C>(scope: &mut v8::PinScope<'_, '_, C>) -> Rc<RefCell<TypeRegistry>>
         shells: OnceCell::new(),
         constructors: Vec::new(),
         factories: NativeTemplates::default(),
+        private: Vec::new(),
         payloads: Vec::new(),
         handles: NativeTemplates::default(),
         handle_roots: Vec::new(),
@@ -1270,10 +1272,18 @@ fn plain_template<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     constructor: v8::Local<'s, v8::FunctionTemplate>,
 ) -> v8::Local<'s, v8::ObjectTemplate> {
-    // Set the hidden constructor's prototype once, before the first
-    // allocation. Keep the realm's intrinsic even if JS replaces Object.
     let template = constructor.instance_template(scope);
     assert!(template.set_internal_field_count(1));
+    use_object_prototype(scope, constructor);
+    template
+}
+
+fn use_object_prototype<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    constructor: v8::Local<'s, v8::FunctionTemplate>,
+) {
+    // Set the hidden constructor's prototype once, before the first
+    // allocation. Keep the realm's intrinsic even if JS replaces Object.
     let function = constructor
         .get_function(scope)
         .expect("Web API constructor");
@@ -1282,7 +1292,86 @@ fn plain_template<'s>(
         .expect("Object prototype");
     let key = v8::String::new(scope, "prototype").unwrap();
     assert_eq!(function.set(scope, key.into(), prototype), Some(true));
-    template
+}
+
+// An explicit Object.prototype does not imply that all such instances have
+// the same native type. Share a private template per static interface and
+// native parent across the isolate. Never add it to the public constructors.
+// For example, a fallback ProgressEvent inherits Event's signature, but
+// must not acquire ProgressEvent.prototype's signed accessors.
+struct PrivateTemplate {
+    id: usize,
+    parent: Option<usize>,
+    constructor: v8::Global<v8::FunctionTemplate>,
+}
+
+#[derive(Default)]
+struct PrivatePrototypes(RefCell<Vec<bool>>);
+
+fn private_instance<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    id: usize,
+    parent: Option<usize>,
+) -> Result<v8::Local<'s, v8::Object>, BindError> {
+    let registry = registry(scope);
+    let (index, constructor) = {
+        let mut registry = registry.borrow_mut();
+        if let Some((index, entry)) = registry
+            .private
+            .iter()
+            .enumerate()
+            .find(|(_, entry)| entry.id == id && entry.parent == parent)
+        {
+            (index, v8::Local::new(scope, &entry.constructor))
+        } else {
+            let constructor = v8::FunctionTemplate::new(scope, crate::illegal_constructor_callback);
+            if let Some(base) = parent {
+                constructor.inherit(v8::Local::new(scope, &registry.constructors[base].exact[0]));
+            }
+            let index = registry.private.len();
+            registry.private.push(PrivateTemplate {
+                id,
+                parent,
+                constructor: v8::Global::new(scope, constructor),
+            });
+            (index, constructor)
+        }
+    };
+    // The template is shared, but each realm has its own intrinsic prototype.
+    // Only the realm remembers initialization. Do not retain any object here.
+    let context = scope.get_current_context();
+    let prototypes = context.get_slot::<PrivatePrototypes>().unwrap_or_else(|| {
+        let state = Rc::new(PrivatePrototypes::default());
+        context.set_slot(state.clone());
+        state
+    });
+    if !prototypes.0.borrow().get(index).copied().unwrap_or(false) {
+        use_object_prototype(scope, constructor);
+        let mut initialized = prototypes.0.borrow_mut();
+        if initialized.len() <= index {
+            initialized.resize(index + 1, false);
+        }
+        initialized[index] = true;
+    }
+    constructor
+        .instance_template(scope)
+        .new_instance(scope)
+        .ok_or_else(|| BindError::new("failed to allocate private Web API instance"))
+}
+
+/// A canonical hidden template can describe a static fallback without
+/// consuming a field. Dynamic or standalone hosts may still refine a shell.
+pub(crate) fn fallback_instance<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    interface: WebApiInterfaceDescriptor,
+) -> Result<v8::Local<'s, v8::Object>, BindError> {
+    let id = scope
+        .get_slot::<Rc<RefCell<TypeRegistry>>>()
+        .and_then(|registry| registry.borrow().private_index(interface));
+    match id {
+        Some(id) => private_instance(scope, id, None),
+        None => Ok(web_api_object(scope)),
+    }
 }
 
 type PrepareTemplate = fn(&mut v8::PinScope<'_, '_>) -> Result<(), BindError>;
@@ -1336,7 +1425,7 @@ pub fn plain_instance<'s>(
     interface: WebApiInterfaceDescriptor,
 ) -> Result<v8::Local<'s, v8::Object>, BindError> {
     let Some(receivers) = scope.get_current_context().get_slot::<PlainReceivers>() else {
-        return Ok(web_api_object(scope));
+        return fallback_instance(scope, interface);
     };
     let registry = registry(scope);
     let Some(catalog) = registry.borrow().signature_catalog() else {
@@ -1367,6 +1456,14 @@ pub fn plain_instance<'s>(
             else {
                 continue;
             };
+            let canonical = {
+                let registry = registry.borrow();
+                registry.constructors[receiver.base].identity == Identity::Template
+                    && registry.private_index(interface) == Some(id)
+            };
+            if canonical {
+                return private_instance(scope, id, Some(receiver.base));
+            }
             let constructor = v8::FunctionTemplate::new(scope, crate::illegal_constructor_callback);
             constructor.inherit(parent);
             let template = plain_template(scope, constructor);
@@ -1379,7 +1476,7 @@ pub fn plain_instance<'s>(
             .new_instance(scope)
             .ok_or_else(|| BindError::new("failed to allocate Web API instance"));
     }
-    Ok(web_api_object(scope))
+    fallback_instance(scope, interface)
 }
 
 /// Use the caller's prototype directly for private state and custom wrappers.
@@ -1393,6 +1490,38 @@ pub fn web_api_object_with_prototype<'s>(
 }
 
 impl TypeRegistry {
+    fn private_index(&self, interface: WebApiInterfaceDescriptor) -> Option<usize> {
+        let catalog = self.signature_catalog()?;
+        let id = interface.index_in(catalog)?;
+        let end = catalog.entries[id].end;
+        (!self
+            .types
+            .entries
+            .iter()
+            .any(|ty| ty.parent.is_some_and(|p| (id..end).contains(&p))))
+        .then_some(id)
+    }
+
+    fn private_id(
+        &self,
+        scope: &v8::PinScope<'_, '_>,
+        object: v8::Local<'_, v8::Object>,
+        base: Option<usize>,
+        public: Option<usize>,
+    ) -> Option<usize> {
+        self.private.iter().find_map(|entry| {
+            if public.is_some() && public != entry.parent {
+                return None;
+            }
+            if base.is_some_and(|base| !self.types.implements_index(entry.id, base)) {
+                return None;
+            }
+            v8::Local::new(scope, &entry.constructor)
+                .has_instance(object.into())
+                .then_some(entry.id)
+        })
+    }
+
     fn signature_catalog(&self) -> Option<&'static StaticInterfaceCatalog> {
         self.types.catalog.filter(|_| self.signatures_enabled)
     }
@@ -1489,7 +1618,8 @@ impl TypeRegistry {
         if let Some(owner) = self.constructors.get(base)
             && owner.identity == Identity::Template
         {
-            return v8::Local::new(scope, &owner.exact[0]).has_instance(object.into());
+            return v8::Local::new(scope, &owner.exact[0]).has_instance(object.into())
+                || self.private_id(scope, object, Some(base), None).is_some();
         }
         self.template_id(scope, object, Some(base)).is_some()
     }
@@ -1518,7 +1648,10 @@ impl TypeRegistry {
             return None;
         }
         match object.internal_field_count() {
-            0 => self.factories.resolve(self, scope, object, base),
+            0 => {
+                let public = self.factories.resolve(self, scope, object, base);
+                self.private_id(scope, object, base, public).or(public)
+            }
             1 => {
                 handle_ready(slot?).then_some(())?;
                 self.handles.resolve(self, scope, object, base).or_else(|| {

@@ -1490,3 +1490,51 @@ fn private_payloads_keep_the_public_identity_and_their_own_layout() {
         }
     }
 }
+
+#[test]
+fn private_instances_keep_native_identity_and_each_realms_object_prototype() {
+    ensure_v8();
+    let mut isolate = v8::Isolate::new(Default::default());
+    v8::scope!(let scope, &mut isolate);
+    let sample = interfaces::Sample::DESCRIPTOR;
+    let sibling = interfaces::Sibling::DESCRIPTOR;
+    let base = interfaces::Base::DESCRIPTOR;
+    sample.register(scope).unwrap();
+    crate::enable_web_api_signatures(scope);
+    let parent = Batch::build_with_constructor(scope, crate::WebApiConstructor::Canonical);
+    let child = Properties::build_with_constructor(scope, crate::WebApiConstructor::Canonical);
+    child.inherit(parent);
+    for inherit in [false, true, false] {
+        let context = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        if inherit {
+            crate::register_plain_receiver(scope, base, None);
+        }
+        for _ in 0..2 {
+            let plain = super::plain_instance(scope, sample).unwrap();
+            assert_eq!(plain.internal_field_count(), 0);
+            assert_eq!(parent.has_instance(plain.into()), inherit);
+            assert!(!child.has_instance(plain.into()));
+            let intrinsic = v8::Object::new(scope).get_prototype(scope).unwrap();
+            assert!(plain.get_prototype(scope).unwrap().strict_equals(intrinsic));
+            sample.initialize(scope, plain).unwrap();
+            assert!(base.is_instance(scope, plain));
+            assert!(!sibling.is_instance(scope, plain));
+            assert!(sibling.initialize(scope, plain).is_err());
+            let resolved = base.resolve_instance(scope, plain).unwrap();
+            assert_eq!(resolved.ty().name(), "Sample");
+            assert_eq!(
+                crate::web_api_object_type(scope, plain).unwrap().name(),
+                "Sample"
+            );
+            let public = child.instance_template(scope).new_instance(scope).unwrap();
+            assert!(plain.set_prototype(scope, public.into()).unwrap());
+            assert!(sample.is_instance(scope, plain));
+            let fake = v8::Object::new(scope);
+            assert!(fake.set_prototype(scope, plain.into()).unwrap());
+            assert!(!sample.is_instance(scope, fake));
+            let proxy = v8::Proxy::new(scope, plain, v8::Object::new(scope)).unwrap();
+            assert!(!sample.is_instance(scope, proxy.into()));
+        }
+    }
+}
