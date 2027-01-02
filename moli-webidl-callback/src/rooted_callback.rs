@@ -2,7 +2,8 @@
 pub(super) struct RootedCallback {
     callback: v8::Global<v8::Object>,
     relevant_context: v8::Global<v8::Context>,
-    incumbent_context: v8::Global<v8::Context>,
+    // Compare the two captured contexts, never the current realm at invocation.
+    distinct_incumbent: Option<v8::Global<v8::Context>>,
 }
 
 impl RootedCallback {
@@ -15,7 +16,8 @@ impl RootedCallback {
         Self {
             callback: v8::Global::new(scope, callback),
             relevant_context: v8::Global::new(scope, relevant_context),
-            incumbent_context: v8::Global::new(scope, incumbent_context),
+            distinct_incumbent: (incumbent_context != relevant_context)
+                .then(|| v8::Global::new(scope, incumbent_context)),
         }
     }
 
@@ -37,6 +39,11 @@ impl RootedCallback {
         &self,
         scope: &mut v8::PinScope<'s, '_>,
     ) -> v8::Local<'s, v8::Context> {
-        v8::Local::new(scope, &self.incumbent_context)
+        v8::Local::new(
+            scope,
+            self.distinct_incumbent
+                .as_ref()
+                .unwrap_or(&self.relevant_context),
+        )
     }
 }
