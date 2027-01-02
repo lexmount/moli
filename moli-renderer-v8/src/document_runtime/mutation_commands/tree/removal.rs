@@ -228,6 +228,11 @@ impl DocumentRuntime {
         child: DomHandle,
         source_profile: TreeMutationSourceProfile,
     ) -> bool {
+        if PageScriptHost::cancel_interceptions_before_tree_removal(scope, host_ptr, child)
+            && self.dom_host.parent_node(child) != Some(parent)
+        {
+            return false;
+        }
         let started = dom_binding_timing_started();
         let removal_plan = self.tree_removal_plan(host_ptr, parent, child);
         let prepublished_removals =

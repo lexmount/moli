@@ -244,7 +244,8 @@ pub(crate) use location_navigation::{
     resolve_cross_window_location_target, sandbox_blocks_ancestor_or_top_navigation_from_source,
 };
 pub(crate) use navigation_cancellation::{
-    NavigationCancellationReason, inform_about_canceled_navigation_for_window,
+    NavigationCancellationReason, cancel_interception_before_frame_removal,
+    inform_about_canceled_navigation_for_window,
 };
 pub(crate) use navigation_events::{
     construct_original_hash_change_event, dispatch_beforeunload_for_runtime_owner,
