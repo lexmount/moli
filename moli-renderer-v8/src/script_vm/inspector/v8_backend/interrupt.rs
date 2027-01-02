@@ -111,7 +111,7 @@ struct InspectorPageCloseTermination;
 pub(crate) fn page_close_termination_active(context: v8::Local<'_, v8::Context>) -> bool {
     context
         .get_slot::<super::PageExecutionStop>()
-        .is_some_and(|stop| stop.0.get())
+        .is_some_and(|stop| stop.active())
 }
 
 fn terminate_entered_page_for_close(
@@ -129,7 +129,7 @@ fn terminate_entered_page_for_close(
             .is_some_and(|entered| *entered == executor.route_id)
     };
     if owns_entry {
-        executor.execution_stop.0.set(true);
+        executor.execution_stop.set(true);
         isolate.set_slot(InspectorPageCloseTermination);
         isolate.terminate_execution();
     }
