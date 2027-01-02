@@ -56,6 +56,122 @@ body {{ margin:0 }}
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn positioned_buttons_fill_the_space_between_their_insets() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let mut page = test_page_vm_with_loader_and_document_url(
+            &loader,
+            Vec::new(),
+            Url::parse("https://example.com/positioned-buttons.html")?,
+        );
+        page.vm_mut()
+            .set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+        page.vm_mut().eval(
+            r#"
+            document.head.innerHTML = `<style>
+                html, body { margin: 0 }
+                .host { position: relative; width: 300px; height: 200px }
+                .fill { position: absolute; inset: 0 }
+                button { border: 0; padding: 0; margin: 0 }
+                span { display: inline-block; width: 40px; height: 20px; vertical-align: top }
+                .generated::before {
+                    content: ''; display: table; position: absolute; inset: 0;
+                    border-left: 40px solid; border-top: 20px solid;
+                }
+            </style>`;
+            window.sizeOf = (tag, className, style, hostStyle) => {
+                document.body.innerHTML =
+                    `<div class=host style="${hostStyle}"><${tag} class="${className}" style="${style}"><span></span></${tag}></div>`;
+                const host = document.querySelector('.host').getBoundingClientRect();
+                const { x, y, width, height } =
+                    document.querySelector('.host > *').getBoundingClientRect();
+                return [x - host.x, y - host.y, width, height];
+            };
+            'installed'
+            "#,
+        )?;
+        page.vm_mut().sync_live_document_style_sources();
+
+        // All sizes as Chromium 156 reports them.
+        for (tag, class, style, host_style, expected) in [
+            ("button", "fill", "", "", [0, 0, 300, 200]),
+            ("button", "fill", "inset:5px 20px 15px 10px", "", [10, 5, 270, 180]),
+            ("button", "fill", "margin:10px 20px", "", [20, 10, 260, 180]),
+            ("button", "fill", "padding:5px;border:2px solid", "", [0, 0, 300, 200]),
+            ("button", "fill", "width:100px", "", [0, 0, 100, 200]),
+            (
+                "button",
+                "fill",
+                "max-width:120px;max-height:80px;margin:auto",
+                "",
+                [90, 60, 120, 80],
+            ),
+            ("button", "fill", "inset:0 280px 190px 0", "", [0, 0, 20, 10]),
+            ("button", "fill", "display:flex", "", [0, 0, 300, 200]),
+            ("button", "fill", "display:grid", "", [0, 0, 300, 200]),
+            ("button", "fill", "aspect-ratio:3", "", [0, 0, 300, 100]),
+            ("button", "fill", "writing-mode:vertical-rl", "", [0, 0, 300, 200]),
+            ("button", "fill", "", "display:flex", [0, 0, 300, 200]),
+            ("button", "fill", "", "display:grid", [0, 0, 300, 200]),
+            ("button", "fill", "", "direction:rtl", [0, 0, 300, 200]),
+            // One inset in an axis, or center alignment, keeps the size of the content.
+            ("button", "fill", "inset:0 0 auto 0", "", [0, 0, 300, 20]),
+            ("button", "fill", "inset:0 auto 0 0", "", [0, 0, 40, 200]),
+            ("button", "fill", "inset:10px auto auto 10px", "", [10, 10, 40, 20]),
+            (
+                "button",
+                "fill",
+                "justify-self:center;align-self:center",
+                "",
+                [130, 90, 40, 20],
+            ),
+            (
+                "button",
+                "fill",
+                "width:fit-content;height:fit-content",
+                "",
+                [0, 0, 40, 20],
+            ),
+            // So does normal flow, and a table.
+            ("button", "", "display:block", "", [0, 0, 40, 20]),
+            ("button", "", "display:flex", "", [0, 0, 40, 20]),
+            ("button", "", "float:left", "", [0, 0, 40, 20]),
+            ("div", "fill", "display:table", "", [0, 0, 40, 20]),
+        ] {
+            let size = page.vm_mut().eval(&format!(
+                "JSON.stringify(sizeOf('{tag}', '{class}', '{style}', '{host_style}'))"
+            ))?;
+
+            assert_eq!(
+                serde_json::from_str::<[f64; 4]>(&size)?,
+                expected.map(f64::from),
+                "<{tag} class='{class}' style='{style}'> in '{host_style}'",
+            );
+        }
+
+        // The same button in and out of flow, and a generated table.
+        let changes = page.vm_mut().eval(
+            r#"
+            document.body.innerHTML =
+                '<div class=host><button><span></span></button><div class=generated></div></div>';
+            const button = document.querySelector('button');
+            const sizes = ['', 'fill', ''].map(className => {
+                button.className = className;
+                const { width, height } = button.getBoundingClientRect();
+                return [width, height];
+            });
+            const classAt = (x, y) => document.elementFromPoint(x, y).className;
+            JSON.stringify([...sizes, classAt(20, 10), classAt(150, 100)])
+            "#,
+        )?;
+        assert_eq!(changes, r#"[[40,20],[300,200],[40,20],"generated","host"]"#);
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("positioned buttons must be sized as in Chromium");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn positioned_layout_matches_chromium_auto_margin_and_relative_inset_rules() {
     run_page_vm_async_test(async move {
         let loader =

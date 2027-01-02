@@ -661,6 +661,10 @@ impl<'a> LayoutStyleView<'a> {
         self.adjustments.has(BoxAdjustments::TABLE)
     }
 
+    pub(crate) fn clear_table(&mut self) {
+        self.adjustments.set_table(false);
+    }
+
     pub(crate) fn measure_table_height(&mut self) {
         self.adjustments
             .set(BoxAdjustments::MEASURE_TABLE_HEIGHT, true);

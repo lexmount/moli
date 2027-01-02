@@ -3547,14 +3547,24 @@ impl<N: Copy + Debug + Eq + Hash> taffy::LayoutContainingBlock for LayoutWorld<N
         Self: 'a;
     fn get_oof_item_style(&self, node: NodeId) -> Self::OofItemStyle<'_> {
         let mut style = self.get_core_container_style(node);
-        // An authored table height is a minimum for the rows. Let the OOF
-        // solver request their used height before resolving the position.
-        if style.is_table() && !self.is_viewport_taffy_node(node) {
-            let item = &self.boxes[LayoutBoxId::from_taffy(node)];
-            if item.kind.is_table_wrapper() && item.style.uses_horizontal_writing_mode() {
-                style.measure_table_height();
-            }
+        if !style.is_table() || self.is_viewport_taffy_node(node) {
+            return style;
         }
+
+        let item = &self.boxes[LayoutBoxId::from_taffy(node)];
+        let is_button = item
+            .element_semantics()
+            .is_some_and(|element| element.is_html_element("button"));
+        if is_button {
+            // Buttons borrow the table's intrinsic width for normal flow only.
+            // Between two insets they fill the space, as other boxes do.
+            style.clear_table();
+        } else if item.kind.is_table_wrapper() && item.style.uses_horizontal_writing_mode() {
+            // An authored table height is a minimum for the rows. Let the OOF
+            // solver request their used height before resolving the position.
+            style.measure_table_height();
+        }
+
         style
     }
     fn get_detailed_layout_info(&self, node: NodeId) -> &taffy::DetailedLayoutInfo<Atom> {
