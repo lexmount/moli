@@ -41,7 +41,12 @@ impl LocalBounds {
     fn new(items: &[LayoutFragment]) -> Self {
         let mut min = LayoutPoint::new(f32::INFINITY, f32::INFINITY);
         let mut max = LayoutPoint::new(f32::NEG_INFINITY, f32::NEG_INFINITY);
-        for f in items {
+        // A scroll container clips the lines that it scrolls, so its own box
+        // bounds them at every scroll offset.
+        let unscrolled = items
+            .iter()
+            .filter(|fragment| !fragment.coordinate_space.is_scrolled_contents());
+        for f in unscrolled {
             min.x = min.x.min(f.rect.x);
             min.y = min.y.min(f.rect.y);
             max.x = max.x.max(f.rect.right());
@@ -163,7 +168,7 @@ impl LayoutFragments {
             let count = iter
                 .as_slice()
                 .iter()
-                .take_while(|f| f.coordinate_space == first.coordinate_space)
+                .take_while(|f| f.coordinate_space.index() == first.coordinate_space.index())
                 .count();
             let items: Box<[_]> = iter.by_ref().take(count).collect();
             runs.push(Run {

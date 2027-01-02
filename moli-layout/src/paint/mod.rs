@@ -451,7 +451,7 @@ where
                     projection.metadata.boxes[projection.world.boxes.index_of(id)].content_clip,
                     &mut snapshot,
                 );
-                let space = &projection.paint_spaces[projection.world.boxes.index_of(id) + 1];
+                let space = projection.paint_space_of_lines(id);
                 let range = match event {
                     PaintOrderEvent::InlineSelection { start, end, .. } => Some(start..end),
                     _ => None,
@@ -498,11 +498,8 @@ where
                     projection.metadata.boxes[projection.world.boxes.index_of(owner)].content_clip,
                     &mut snapshot,
                 );
-                let space = projection.paint_spaces[projection.world.boxes.index_of(owner) + 1]
-                    .with_outer_transform(snapshot.viewport_to_surface);
-                let viewport_transform = projection.paint_spaces
-                    [projection.world.boxes.index_of(owner) + 1]
-                    .local_transform();
+                let viewport_space = projection.paint_space_of_lines(owner);
+                let space = viewport_space.with_outer_transform(snapshot.viewport_to_surface);
                 let text = inline_text.entry(owner).or_insert_with(|| {
                     InlineTextPaint::new(
                         layout_box.inline_layout.as_ref().unwrap(),
@@ -514,7 +511,7 @@ where
                     line,
                     item,
                     space,
-                    current_cull.local_rect(viewport_transform),
+                    current_cull.local_rect(viewport_space.local_transform()),
                     &mut metrics,
                     &mut snapshot,
                 );
@@ -1005,8 +1002,7 @@ fn project_box_text_clip_mask<N>(
     if !layout_box.style.is_visible() {
         return;
     }
-    let geometry = projection.geometry(projection.world.boxes.index_of(id));
-    let space = projection.paint_spaces[geometry.coordinate_space.index()];
+    let space = projection.paint_space_of_lines(id);
     let local_cull = cull.local_rect(space.local_transform());
     let space = space.with_outer_transform(snapshot.viewport_to_surface);
     let clip_count = push_clip_chain(
@@ -1196,7 +1192,7 @@ fn project_inline_contents<N>(
 ) where
     N: Copy + Debug + Eq + Hash,
 {
-    let space = &projection.paint_spaces[projection.world.boxes.index_of(id) + 1];
+    let space = projection.paint_space_of_lines(id);
     let local_cull = cull.local_rect(space.local_transform());
     let paint_space = space.with_outer_transform(snapshot.viewport_to_surface);
     let mut text_clip_mask = |scope: TextClipMaskScope, snapshot: &mut PaintSnapshot| {
@@ -1236,8 +1232,7 @@ fn project_box_text<N>(
     if !layout_box.style.is_visible() {
         return;
     }
-    let geometry = projection.geometry(projection.world.boxes.index_of(id));
-    let space = projection.paint_spaces[geometry.coordinate_space.index()];
+    let space = projection.paint_space_of_lines(id);
     project_text(
         layout_box,
         space.with_outer_transform(snapshot.viewport_to_surface),

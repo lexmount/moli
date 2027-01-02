@@ -392,8 +392,36 @@ macro_rules! dense_output_id {
 
 dense_output_id!(LayoutOutputBoxId);
 dense_output_id!(LayoutFragmentId);
-dense_output_id!(LayoutCoordinateSpaceId);
 dense_output_id!(LayoutClipChainId);
+
+/// The viewport, a box, or the contents that a box scrolls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct LayoutCoordinateSpaceId(u32);
+
+impl LayoutCoordinateSpaceId {
+    const SCROLLED_CONTENTS: u32 = 1 << 31;
+
+    pub(crate) fn from_index(index: usize) -> Self {
+        let index = u32::try_from(index)
+            .ok()
+            .filter(|index| index & Self::SCROLLED_CONTENTS == 0)
+            .expect("one frozen layout tree exceeded the coordinate space limit");
+        Self(index)
+    }
+
+    pub(crate) const fn scrolled_contents(self) -> Self {
+        Self(self.0 | Self::SCROLLED_CONTENTS)
+    }
+
+    pub(crate) const fn is_scrolled_contents(self) -> bool {
+        self.0 & Self::SCROLLED_CONTENTS != 0
+    }
+
+    /// The same for a box and for the contents that it scrolls.
+    pub const fn index(self) -> usize {
+        (self.0 & !Self::SCROLLED_CONTENTS) as usize
+    }
+}
 
 /// Document-space transforms used while resolving descendant placement.
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -1313,6 +1313,8 @@ where
         let Some(context) = layout_box.inline_layout.as_ref() else {
             return;
         };
+        let root_box = self.world.output_id(self.world.root);
+        let coordinate_space = self.boxes[self.record_slot(index)].space_of_lines(root_box);
         let box_id = self.world.boxes.id_at(index);
         let content_origin = self.world.inline_content_origin(box_id);
         let form_content = layout_box.is_form_control_content();

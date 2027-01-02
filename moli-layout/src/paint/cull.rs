@@ -306,14 +306,14 @@ where
                 })
             {
                 if let Some(image) = inline_images.get(&fragment.id) {
-                    bounds.include(map_snapped_box_rect(projection, id, image.ink_bounds()));
+                    bounds.include(map_snapped_line_rect(projection, id, image.ink_bounds()));
                 }
             }
             bounds
         }
         PaintOrderEvent::BoxCaret(id) => caret_rect(&projection.world.boxes[id])
             .map_or(PaintCullBounds::Empty, |rect| {
-                map_box_rect(projection, id, rect)
+                map_line_rect(projection, id, rect)
             }),
         PaintOrderEvent::InlineSelection {
             owner, start, end, ..
@@ -323,7 +323,7 @@ where
                 &projection.world.boxes[owner],
                 Some(&(start..end)),
                 |rect| {
-                    bounds.include(map_box_rect(projection, owner, rect));
+                    bounds.include(map_line_rect(projection, owner, rect));
                 },
             );
             bounds
@@ -333,7 +333,7 @@ where
             let rect = inline_images
                 .get(&fragment.id)
                 .map_or(fragment.rect, |image| image.ink_bounds());
-            map_snapped_box_rect(projection, owner, rect)
+            map_snapped_line_rect(projection, owner, rect)
         }
         PaintOrderEvent::InlineText { owner, line, .. } => {
             let layout_box = &projection.world.boxes[owner];
@@ -347,7 +347,7 @@ where
                         layout.border.left + layout.padding.left,
                         layout.border.top + layout.padding.top,
                     );
-                    map_box_rect(projection, owner, offset_rect(bounds, origin))
+                    map_line_rect(projection, owner, offset_rect(bounds, origin))
                 }
             }
         }
@@ -414,26 +414,31 @@ where
         }
         _ => {}
     }
-    let mut local = projection
+    let border_box = projection
         .geometry(projection.world.boxes.index_of(id))
         .border_box;
+    let mut bounds = map_box_rect(projection, id, border_box);
     if let Some(context) = layout_box.inline_layout.as_ref() {
         let layout = layout_box.final_layout;
         let origin = LayoutPoint::new(
             layout.border.left + layout.padding.left,
             layout.border.top + layout.padding.top,
         );
+        let mut lines = None::<LayoutRect>;
         for line in &context.fragments.lines {
             match line.paint_bounds {
                 InlinePaintBounds::Empty => {}
                 InlinePaintBounds::Bounded(bounds) => {
-                    local = local.union(offset_rect(bounds, origin));
+                    let line = offset_rect(bounds, origin);
+                    lines = Some(lines.map_or(line, |lines| lines.union(line)));
                 }
                 InlinePaintBounds::Unbounded => return PaintCullBounds::Unbounded,
             }
         }
+        if let Some(lines) = lines {
+            bounds.include(map_line_rect(projection, id, lines));
+        }
     }
-    let mut bounds = map_box_rect(projection, id, local);
     if layout_box.is_replaced() {
         bounds.include(map_snapped_box_rect(
             projection,
@@ -646,6 +651,35 @@ where
 {
     let geometry = projection.geometry(projection.world.boxes.index_of(id));
     let paint_space = projection.paint_spaces[geometry.coordinate_space.index()];
+    map_snapped_rect(
+        paint_space.property_transform(),
+        paint_space.pre_transform_rect(rect),
+        PaintPixelGrid::new(projection.viewport.device_pixel_ratio),
+    )
+}
+
+/// Like `map_box_rect`, for a part of the lines in the box.
+fn map_line_rect<N>(
+    projection: &PaintProjection<'_, N>,
+    id: LayoutBoxId,
+    rect: LayoutRect,
+) -> PaintCullBounds
+where
+    N: Copy + Debug + Eq + Hash,
+{
+    let transform = projection.paint_space_of_lines(id).local_transform();
+    map_rect(transform, rect)
+}
+
+fn map_snapped_line_rect<N>(
+    projection: &PaintProjection<'_, N>,
+    id: LayoutBoxId,
+    rect: LayoutRect,
+) -> PaintCullBounds
+where
+    N: Copy + Debug + Eq + Hash,
+{
+    let paint_space = projection.paint_space_of_lines(id);
     map_snapped_rect(
         paint_space.property_transform(),
         paint_space.pre_transform_rect(rect),

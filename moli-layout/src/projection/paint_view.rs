@@ -2,8 +2,9 @@ use std::{borrow::Cow, fmt::Debug, hash::Hash, ops::Range};
 
 use crate::{
     FrozenLayoutBox, FrozenLayoutTree, InlineSvgImageLookup, LayoutBoxGeometry, LayoutBoxId,
-    LayoutClipChainId, LayoutClipNode, LayoutFragment, LayoutFragmentId, LayoutImageResource,
-    LayoutReplacedKind, LayoutViewport, LayoutWorld, PaintDiagnostic, SvgLayoutLookup,
+    LayoutClipChainId, LayoutClipNode, LayoutCoordinateSpaceId, LayoutFragment, LayoutFragmentId,
+    LayoutImageResource, LayoutReplacedKind, LayoutViewport, LayoutWorld, PaintDiagnostic,
+    PaintPixelGrid, SvgLayoutLookup,
     layout_tree::{LayoutScrollbarControls, PublishedSvgLayouts},
     source::{CssImageLookup, LiveReplacedImageLookup},
     stacking::PaintOrderEvent,
@@ -202,6 +203,23 @@ impl<'a, N: Copy + Debug + Eq + Hash> PaintProjection<'a, N> {
 
     pub(crate) fn geometry(&self, index: usize) -> &LayoutBoxGeometry {
         &self.boxes[index].geometry
+    }
+
+    pub(crate) fn paint_space(&self, id: LayoutCoordinateSpaceId) -> PaintSpace {
+        let space = self.paint_spaces[id.index()];
+        if !id.is_scrolled_contents() {
+            return space;
+        }
+
+        let scroller = &self.boxes[id.index() - 1];
+        let grid = PaintPixelGrid::new(self.viewport.device_pixel_ratio);
+        space.scrolled(scroller.scroll_extent.applied_offset, grid)
+    }
+
+    pub(crate) fn paint_space_of_lines(&self, id: LayoutBoxId) -> PaintSpace {
+        let root_box = self.world.output_id(self.world.root);
+        let layout_box = &self.boxes[self.world.boxes.index_of(id)];
+        self.paint_space(layout_box.space_of_lines(root_box))
     }
 
     pub(crate) fn scrollbar_controls(&self, index: usize) -> Option<&LayoutScrollbarControls> {

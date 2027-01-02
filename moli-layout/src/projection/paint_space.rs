@@ -27,6 +27,19 @@ impl PaintSpace {
         }
     }
 
+    /// The space of the contents that a box scrolls. It exists even at scroll
+    /// offset zero. Commit the rounded translation while retaining its
+    /// fractional residue for descendant snapping, then apply scrolling
+    /// outside it.
+    pub(super) fn scrolled(self, offset: LayoutPoint, grid: PaintPixelGrid) -> Self {
+        establish_property_space(
+            self,
+            LayoutTransform2D::translation(-offset.x, -offset.y),
+            SubpixelPropagation::BOTH,
+            grid,
+        )
+    }
+
     pub(crate) fn local_transform(self) -> LayoutTransform2D {
         self.property_transform
             .concatenate(LayoutTransform2D::translation(
@@ -122,16 +135,8 @@ pub(super) fn derive_paint_space(
     let location = placement.positioned_location();
     let resolved_transform = placement.transform;
 
-    // A scroll container establishes a property space even at scroll offset
-    // zero. Commit the rounded translation while retaining its fractional
-    // residue for descendant snapping, then apply scrolling outside it.
     if let Some(parent_scroll) = parent_scroll {
-        state = establish_property_space(
-            state,
-            LayoutTransform2D::translation(-parent_scroll.x, -parent_scroll.y),
-            SubpixelPropagation::BOTH,
-            grid,
-        );
+        state = state.scrolled(parent_scroll, grid);
     }
     state.paint_offset = LayoutPoint::new(
         state.paint_offset.x + location.x,

@@ -107,6 +107,24 @@ impl<N> FrozenEmbeddedFrame<N> {
     }
 }
 
+impl<N> FrozenLayoutBox<N> {
+    /// The space of the lines in this box, which move when it scrolls. The
+    /// scrolling of the viewport moves the root box itself.
+    pub(crate) fn space_of_lines(&self, root_box: LayoutOutputBoxId) -> LayoutCoordinateSpaceId {
+        let space = self.geometry.coordinate_space;
+        if self.scroll_extent.is_scroll_container && self.geometry.id != root_box {
+            space.scrolled_contents()
+        } else {
+            space
+        }
+    }
+
+    fn scroll_translation(&self) -> LayoutTransform2D {
+        let offset = self.scroll_extent.applied_offset;
+        LayoutTransform2D::translation(-offset.x, -offset.y)
+    }
+}
+
 impl<N> Deref for FrozenLayoutBox<N> {
     type Target = LayoutBoxGeometry;
 
@@ -861,7 +879,15 @@ where
         let Some(index) = id.index().checked_sub(1) else {
             return Some(self.viewport_coordinate_space);
         };
-        let mut space = self.boxes.get(index)?.coordinate_space;
+        let layout_box = self.boxes.get(index)?;
+        let mut space = layout_box.coordinate_space;
+        if id.is_scrolled_contents() {
+            let scroll = layout_box.scroll_translation();
+            space.local_to_viewport = space.local_to_viewport.concatenate(scroll);
+            space.local_to_viewport_ignoring_css_transforms = space
+                .local_to_viewport_ignoring_css_transforms
+                .concatenate(scroll);
+        }
         if let Some(offset) = self.local_scroll_translation(index) {
             space.local_to_viewport = space
                 .local_to_viewport
@@ -889,7 +915,11 @@ where
         let Some(index) = id.index().checked_sub(1) else {
             return Some(self.viewport_coordinate_space.local_to_viewport);
         };
-        let base = self.boxes.get(index)?.coordinate_space.local_to_viewport;
+        let layout_box = self.boxes.get(index)?;
+        let mut base = layout_box.coordinate_space.local_to_viewport;
+        if id.is_scrolled_contents() {
+            base = base.concatenate(layout_box.scroll_translation());
+        }
         Some(
             self.local_scroll_translation(index)
                 .map_or(base, |offset| base.translated_in_viewport(offset.visual)),
