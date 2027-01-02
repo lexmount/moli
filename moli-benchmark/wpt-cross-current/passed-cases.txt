@@ -10182,6 +10182,7 @@ navigation-api/navigation-methods/return-value/traverseTo-already-detached.html
 navigation-api/navigation-methods/return-value/traverseTo-beforeunload.html
 navigation-api/navigation-methods/return-value/traverseTo-cross-document-preventDefault.html
 navigation-api/navigation-methods/return-value/traverseTo-current.html
+navigation-api/navigation-methods/return-value/traverseTo-detach-cross-document-before-navigate-event.html
 navigation-api/navigation-methods/return-value/traverseTo-detach-cross-document.html
 navigation-api/navigation-methods/return-value/traverseTo-detach-same-document-before-navigate-event.html
 navigation-api/navigation-methods/return-value/traverseTo-detach-same-document.html
