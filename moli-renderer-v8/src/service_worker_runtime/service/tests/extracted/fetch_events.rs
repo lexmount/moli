@@ -246,7 +246,10 @@ async fn controlled_fetch_fallback_matches_page_accept_on_the_wire() {
                     .filter(|(name, _)| name.eq_ignore_ascii_case("accept"))
                     .map(|(_, value)| value.as_str())
                     .collect();
-                let value = author.or(page).or(configured).unwrap_or("*/*");
+                let value = author
+                    .or(page)
+                    .or(configured)
+                    .unwrap_or("text/css,*/*;q=0.1");
                 assert_eq!(
                     observed,
                     [value],

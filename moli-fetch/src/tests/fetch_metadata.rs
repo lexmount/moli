@@ -122,7 +122,12 @@ async fn default_accept_is_prepared_for_every_transport() -> Result<()> {
         (
             Some(BrowserRequestMetadata::Style),
             RequestMode::Cors,
-            "*/*",
+            "text/css,*/*;q=0.1",
+        ),
+        (
+            Some(BrowserRequestMetadata::StyleModule),
+            RequestMode::Cors,
+            "text/css,*/*;q=0.1",
         ),
         (
             Some(BrowserRequestMetadata::JsonModule),
