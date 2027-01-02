@@ -236,3 +236,26 @@ fn svg_marker_orient_validates_the_receiver_before_conversion() {
         "true"
     );
 }
+
+#[test]
+fn consolidating_svg_transforms_detaches_the_original_items() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg.test/",
+        r#"<!doctype html><body><svg><g transform="translate(5 7) scale(2 3)"></g></svg>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const list = document.querySelector('g').transform.baseVal;
+  const first = list.getItem(0);
+  const combined = list.consolidate();
+  first.setTranslate(99,100);
+  const m = combined.matrix;
+  return [list.numberOfItems, m.a, m.d, m.e, m.f, list.getItem(0) === combined].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "1|2|3|5|7|true");
+}
