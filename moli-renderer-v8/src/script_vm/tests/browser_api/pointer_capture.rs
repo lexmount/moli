@@ -1,5 +1,49 @@
 use super::*;
 
+#[cfg(feature = "devtools")]
+#[test]
+fn touch_capture_follows_boundary_events_and_can_be_released_during_got() {
+    let mut vm = new_rendered_test_vm(
+        "https://touch-capture-order.test/",
+        r#"<!doctype html><div id="start" style="width:150px;height:150px"></div><div id="other"></div>"#,
+    );
+    vm.eval(
+        r#"
+        const start = document.getElementById('start');
+        const other = document.getElementById('other');
+        const log = [];
+        for (const element of [start, other]) {
+            for (const type of ['pointerover', 'pointerenter', 'pointerdown', 'gotpointercapture',
+                                'pointermove', 'lostpointercapture', 'pointerout', 'pointerup']) {
+                element.addEventListener(type, event => {
+                    log.push(type + '@' + element.id + ':' + element.hasPointerCapture(event.pointerId));
+                });
+            }
+        }
+        start.addEventListener('pointerdown', event => other.setPointerCapture(event.pointerId));
+        other.addEventListener('gotpointercapture', event => other.releasePointerCapture(event.pointerId));
+        start.addEventListener('touchmove', event => log.push('touchmove@' + event.changedTouches[0].target.id));
+        'ready'
+        "#,
+    )
+    .unwrap();
+    vm.publish_layout_for_test().unwrap();
+    for (name, x) in [("touchstart", 60.), ("touchmove", 62.), ("touchend", 62.)] {
+        vm.dispatch_touch_event_at_point(x, 60., name, false)
+            .unwrap();
+    }
+    assert_eq!(
+        vm.eval("log.join(' ')").unwrap(),
+        concat!(
+            "pointerover@start:false pointerenter@start:false pointerdown@start:true ",
+            "pointerout@start:false pointerover@other:true pointerenter@other:true ",
+            "gotpointercapture@other:true pointermove@other:false touchmove@start ",
+            "lostpointercapture@other:false pointerout@other:false ",
+            "pointerover@start:false pointerenter@start:false pointerup@start:false pointerout@start:false",
+        )
+    );
+}
+
 #[tokio::test]
 async fn pointer_capture_arguments_use_native_receiver_and_webidl_conversion() {
     let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
