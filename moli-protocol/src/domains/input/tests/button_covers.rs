@@ -1,12 +1,12 @@
 use super::*;
 
-async fn click(ctx: &mut TestContext, id: u64) -> String {
+async fn click(ctx: &mut TestContext, id: u64, (x, y): (i32, i32)) -> String {
     for (offset, kind) in ["mousePressed", "mouseReleased"].into_iter().enumerate() {
         let id = id + offset as u64;
         ctx.process_async(json!({
             "id": id,
             "method": "Input.dispatchMouseEvent",
-            "params": { "type": kind, "x": 150, "y": 120, "button": "left", "clickCount": 1 }
+            "params": { "type": kind, "x": x, "y": y, "button": "left", "clickCount": 1 }
         }))
         .await;
         ctx.expect_result(id, json!({}), None);
@@ -35,6 +35,13 @@ async fn an_empty_button_over_the_page_takes_the_clicks() {
     )
     .await;
 
+    ctx.capture_fixture_layout(None).await;
+
+    // Away from the center, where a button of zero size could still be hit.
+    for (id, point) in [(80, (150, 10)), (90, (20, 100))] {
+        assert_eq!(click(&mut ctx, id, point).await, "cover", "at {point:?}");
+    }
+
     for (id, change, expected) in [
         (100, "''", "cover"),
         (110, "cover.style.pointerEvents = 'none'", "target"),
@@ -46,6 +53,10 @@ async fn an_empty_button_over_the_page_takes_the_clicks() {
         evaluate_string(&mut ctx, change).await;
         ctx.capture_fixture_layout(None).await;
 
-        assert_eq!(click(&mut ctx, id).await, expected, "after {change}");
+        assert_eq!(
+            click(&mut ctx, id, (150, 120)).await,
+            expected,
+            "after {change}"
+        );
     }
 }
