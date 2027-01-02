@@ -951,3 +951,69 @@ async fn frame_navigation_retires_the_capture_route_and_old_projection() {
         r#"[["pointermove","outside",20,20]]"#
     );
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn pointer_movement_uses_screen_deltas_in_a_scaled_frame() {
+    let mut vm = captured_child_vm(false, true).await;
+    vm.eval(
+        r#"
+        globalThis.moves = [];
+        for (const type of ['pointerdown', 'gotpointercapture', 'pointerrawupdate',
+                            'pointermove', 'mousemove', 'pointerup', 'lostpointercapture']) {
+            captureDocument.addEventListener(type, event => {
+                moves.push([type, event.movementX, event.movementY]);
+            });
+        }
+        'installed'
+    "#,
+    )
+    .unwrap();
+    dispatch(&mut vm, "mousedown", 160.0, 120.0, 1);
+    dispatch(&mut vm, "mousemove", 170.0, 112.0, 1);
+    dispatch(&mut vm, "mousemove", 150.0, 132.0, 1);
+    dispatch(&mut vm, "mouseup", 152.0, 134.0, 0);
+    assert_eq!(
+        vm.eval("JSON.stringify(moves)").unwrap(),
+        concat!(
+            r#"[["pointerdown",0,0],["gotpointercapture",0,0],"#,
+            r#"["pointerrawupdate",10,-8],["pointermove",10,-8],["mousemove",10,-8],"#,
+            r#"["pointerrawupdate",-20,20],["pointermove",-20,20],["mousemove",-20,20],"#,
+            r#"["pointerup",0,0],["lostpointercapture",0,0]]"#,
+        )
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn touch_movement_is_independent_for_each_contact() {
+    use crate::runtime::RendererTouchPoint;
+    let mut vm = captured_child_vm(false, true).await;
+    vm.eval(
+        r#"
+        globalThis.moves = [];
+        for (const type of ['pointerdown', 'pointermove', 'pointerup']) {
+            captureDocument.addEventListener(type, event => {
+                moves.push([type, event.movementX, event.movementY]);
+            });
+        }
+        'installed'
+    "#,
+    )
+    .unwrap();
+    let point = |id, x, y| RendererTouchPoint { id, x, y };
+    let start = [point(0, 160., 120.), point(1, 180., 140.)];
+    let moved = [point(1, 174., 148.), point(0, 170., 116.)];
+    vm.dispatch_touch_event_at_points(&start, "touchstart", false)
+        .unwrap();
+    vm.dispatch_touch_event_at_points(&moved, "touchmove", false)
+        .unwrap();
+    vm.dispatch_touch_event_at_points(&moved, "touchend", false)
+        .unwrap();
+    assert_eq!(
+        vm.eval("JSON.stringify(moves)").unwrap(),
+        concat!(
+            r#"[["pointerdown",0,0],["pointerdown",0,0],"#,
+            r#"["pointermove",-6,8],["pointermove",10,-4],"#,
+            r#"["pointerup",0,0],["pointerup",0,0]]"#,
+        )
+    );
+}

@@ -648,9 +648,9 @@ impl From<RendererPointerEventProperties> for MousePointerInput {
 }
 
 impl MousePointerInput {
-    fn movement(&self) -> (f64, f64) {
+    fn movement(&self, screen_delta: (f64, f64)) -> (f64, f64) {
         let Some(last) = self.samples.last() else {
-            return (0., 0.);
+            return screen_delta;
         };
         let start = self.previous_position.unwrap_or(self.samples[0].position);
         (last.position.0 - start.0, last.position.1 - start.1)
@@ -811,6 +811,7 @@ impl PreparedPointerEvent<'_> {
         event_name: &str,
         input: &MousePointerInput,
         transform: Option<LayoutTransform2D>,
+        movement: (f64, f64),
     ) -> Option<v8::Local<'s, v8::Object>> {
         let mut previous = input.previous_position;
         let samples = input.samples.iter().map(|sample| {
@@ -824,7 +825,7 @@ impl PreparedPointerEvent<'_> {
         construct_pointer_event(
             scope,
             event_name,
-            self.coordinates.with_movement(input.movement()),
+            self.coordinates.with_movement(movement),
             self.button,
             self.buttons,
             self.pointer,
@@ -1788,13 +1789,22 @@ impl ScriptVm {
             let mut pointer_dispatch_handle = initial_target;
             let is_move = event_name == "mousemove";
             let mut pointer_event = None;
+            let mut movement = (0., 0.);
             if let Some(name) = pointer_event_name {
+                // One screen-space delta feeds the raw, pointer and compatibility
+                // events even if capture changes the frame transform mid-move.
+                let delta =
+                    unsafe { &mut *runtime_ptr }.update_pointer_screen_position(pointer_id, (x, y));
+                if is_move {
+                    movement = input.movement(delta);
+                }
                 let trigger = if is_move {
                     pointer_data.construct_move(
                         scope,
                         "pointerrawupdate",
                         &input,
                         initial_transform,
+                        movement,
                     )
                 } else {
                     pointer_data.construct(scope, name)
@@ -1897,7 +1907,7 @@ impl ScriptVm {
                     };
                     input_document = next_document;
                     let Some(event) =
-                        pointer_data.construct_move(scope, name, &input, next_transform)
+                        pointer_data.construct_move(scope, name, &input, next_transform, movement)
                     else {
                         return Ok(input_dispatch_outcome(false));
                     };
@@ -2010,7 +2020,7 @@ impl ScriptVm {
                         runtime_ptr,
                         mouse_dispatch_handle,
                         event_name,
-                        mouse_coordinates.with_movement(input.movement()),
+                        mouse_coordinates.with_movement(movement),
                         button,
                         buttons,
                         modifiers,
@@ -2772,7 +2782,13 @@ impl ScriptVm {
                     modifiers: 0,
                 };
                 'pointer: {
-                    let Some(event) = data.construct(scope, event_name_for_pointer) else {
+                    let delta = unsafe { &mut *runtime_ptr }
+                        .update_pointer_screen_position(pointer_id, (point.x, point.y));
+                    let mut sample = data;
+                    if event_name_for_pointer == "pointermove" {
+                        sample.coordinates = data.coordinates.with_movement(delta);
+                    }
+                    let Some(event) = sample.construct(scope, event_name_for_pointer) else {
                         break 'pointer;
                     };
                     // Pending capture still belongs to the previous active Document.
