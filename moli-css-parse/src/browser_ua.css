@@ -613,6 +613,7 @@ slot {
 }
 
 dialog {
+  position: absolute;
   color: CanvasText;
   background-color: Canvas;
 }
@@ -630,6 +631,8 @@ dialog:modal, :popover-open {
 }
 
 dialog:modal {
+  position: fixed;
+  overflow: auto;
   visibility: visible;
 }
 
