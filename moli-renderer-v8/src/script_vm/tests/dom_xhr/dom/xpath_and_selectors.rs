@@ -1475,3 +1475,29 @@ fn get_elements_by_tag_name_ns_matches_null_namespace_elements() {
         r#"{"liveNullNs":"nullNs","liveEmptyNs":"nullNs","liveWildcardNs":"nullNs,htmlWidget","liveElementNullNs":"nullNs","liveCaseSensitive":0,"detachedNullNs":"detachedNullNs","detachedEmptyNs":"detachedNullNs","detachedWildcardNs":"detachedNullNs,detachedHtmlNs","detachedElementNullNs":"detachedNullNs","detachedCaseSensitive":0}"#
     );
 }
+
+#[test]
+fn inherited_language_respects_subtag_boundaries_during_updates() {
+    let mut vm = new_parsed_test_vm(
+        "https://selectors.test/",
+        r#"<!doctype html><body><section lang="EN-us"><span></span></section>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const section = document.querySelector('section');
+  const child = section.firstChild;
+  const matches = () => child.matches(':lang(en)');
+  const result = [matches(), child.matches(':lang(e)')];
+  child.lang = 'en-GB';
+  section.lang = 'es';
+  result.push(matches());
+  child.removeAttribute('lang');
+  return result.concat(matches(), child.matches(':lang(ES)')).join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true|false|true|false|true");
+}
