@@ -575,3 +575,25 @@ fn popstate_visual_transition_is_snapshotted_during_construction() {
         .unwrap();
     assert_eq!(result, "true|true|false");
 }
+
+#[test]
+fn link_rel_list_is_live_across_attribute_replacement() {
+    let mut vm = new_parsed_test_vm("https://html.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const link = document.createElement('link');
+  const list = link.relList;
+  link.rel = 'next next prev';
+  const tokens = Array.from(list).join(' ');
+  link.removeAttribute('rel');
+  const empty = list.length === 0;
+  list.add('author');
+  return [tokens, empty, list === link.relList, link.rel].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "next prev|true|true|author");
+}
