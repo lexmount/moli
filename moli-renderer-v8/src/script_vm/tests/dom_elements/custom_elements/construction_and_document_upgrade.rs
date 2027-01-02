@@ -1772,3 +1772,27 @@ fn borrowed_custom_element_registries_keep_same_name_definitions_separate() {
     })()"#).unwrap();
     assert_eq!(result, "ok");
 }
+
+#[test]
+fn custom_elements_in_declarative_shadow_content_upgrade_in_their_own_tree() {
+    let mut vm = new_parsed_test_vm("https://parser.test/", "<!doctype html><body>");
+    let result = vm.eval(
+        r#"
+(() => {
+  document.body.setHTMLUnsafe('<div><template shadowrootmode="open"><x-part></x-part></template></div>');
+  const host = document.querySelector('div');
+  const root = host.shadowRoot;
+  const item = root.firstElementChild;
+  const log = [];
+  class Part extends HTMLElement {
+    constructor() { super(); log.push('construct'); }
+    connectedCallback() { log.push('connected', this.getRootNode() === root); }
+  }
+  customElements.define('x-part', Part);
+  log.push(item instanceof Part && item.getRootNode().host === host);
+  return log.join('|');
+})()
+"#,
+    ).unwrap();
+    assert_eq!(result, "construct|connected|true|true");
+}
