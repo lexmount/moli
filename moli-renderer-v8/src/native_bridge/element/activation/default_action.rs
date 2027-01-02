@@ -786,41 +786,55 @@ fn click_handle_internal(
                 None,
             );
         }
-        let mut pending_file_chooser = None;
-        let pending_download =
-            click_activation_default_action_handle(unsafe { &*runtime_ptr }, handle).and_then(
-                |default_action| match default_action {
-                    ClickActivationDefaultAction::Element(handle) => perform_click_default_action(
-                        scope,
-                        runtime_ptr,
-                        handle,
-                        coordinates.client_x,
-                        coordinates.client_y,
-                        button,
-                        modifiers,
-                        source,
-                        &pending_child_navigations_before_click,
-                    ),
-                    ClickActivationDefaultAction::LabelControl(control) => {
-                        let control_outcome = click_handle_internal(
-                            scope,
-                            runtime_ptr,
-                            control,
-                            coordinates,
-                            button,
-                            buttons,
-                            click_detail,
-                            modifiers,
-                            source,
-                            // Label activation focuses its associated control,
-                            // even when the initiating script click does not.
-                            ClickFocusBehavior::Apply,
-                        );
-                        pending_file_chooser = control_outcome.pending_file_chooser;
-                        control_outcome.pending_download
-                    }
-                },
+        let runtime = unsafe { &*runtime_ptr };
+        let action = click_activation_default_action_handle(runtime, handle);
+        // A label forwards the click to its control before its own DOMActivate.
+        let label = matches!(action, Some(ClickActivationDefaultAction::LabelControl(_)))
+            && runtime.dom_host().is_html_element_named(handle, "label");
+        if !label && !dispatch_dom_activate(scope, runtime_ptr, handle, true, click_detail) {
+            return input_dispatch_outcome_after_click(
+                runtime_ptr,
+                true,
+                had_pending_top_level_navigation_before_click,
+                None,
+                None,
             );
+        }
+        let mut pending_file_chooser = None;
+        let pending_download = action.and_then(|default_action| match default_action {
+            ClickActivationDefaultAction::Element(handle) => perform_click_default_action(
+                scope,
+                runtime_ptr,
+                handle,
+                coordinates.client_x,
+                coordinates.client_y,
+                button,
+                modifiers,
+                source,
+                &pending_child_navigations_before_click,
+            ),
+            ClickActivationDefaultAction::LabelControl(control) => {
+                let control_outcome = click_handle_internal(
+                    scope,
+                    runtime_ptr,
+                    control,
+                    coordinates,
+                    button,
+                    buttons,
+                    click_detail,
+                    modifiers,
+                    source,
+                    // Label activation focuses its associated control,
+                    // even when the initiating script click does not.
+                    ClickFocusBehavior::Apply,
+                );
+                if label {
+                    dispatch_dom_activate(scope, runtime_ptr, handle, true, click_detail);
+                }
+                pending_file_chooser = control_outcome.pending_file_chooser;
+                control_outcome.pending_download
+            }
+        });
         return input_dispatch_outcome_after_click(
             runtime_ptr,
             true,
@@ -858,6 +872,40 @@ fn input_dispatch_outcome_after_click(
         pending_file_chooser,
         ..Default::default()
     }
+}
+
+fn dispatch_dom_activate(
+    scope: &mut v8::PinScope<'_, '_>,
+    runtime_ptr: *mut PageScriptHost,
+    target: DomHandle,
+    composed: bool,
+    detail: i32,
+) -> bool {
+    let runtime = unsafe { &*runtime_ptr };
+    if element_is_anchor_with_href(runtime, target)
+        || is_checkbox_input(runtime, target)
+        || is_radio_input(runtime, target)
+        || runtime.dom_host().is_html_element_named(target, "select")
+    {
+        return true;
+    }
+    // Check after click dispatch: a listener may have moved the node or
+    // registered a DOMActivate listener. Avoid allocating an unobserved UIEvent.
+    if !runtime.has_listener_on_event_path(runtime_ptr, target, "DOMActivate", composed) {
+        return true;
+    }
+    let Some(context) =
+        crate::native_bridge::node_owner_document_relevant_context(scope, runtime_ptr, target)
+    else {
+        return true;
+    };
+    let scope = &mut v8::ContextScope::new(scope, context);
+    let Some(event) = moli_webapi::events::subclasses::construct_native_dom_activate_event(
+        scope, detail, composed,
+    ) else {
+        return false;
+    };
+    dispatch_public_event(scope, runtime_ptr, target, event).allows_default()
 }
 
 fn click_activation_default_action_handle(
@@ -1077,11 +1125,24 @@ pub(crate) fn activate_handle_via_synthetic_click(
 pub(crate) fn perform_click_default_action_for_dispatched_event(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut PageScriptHost,
-    handle: DomHandle,
+    target: DomHandle,
+    activation_target: Option<DomHandle>,
+    composed: bool,
     event: v8::Local<'_, v8::Object>,
 ) {
+    let detail = crate::context_bootstrap::event_attribute(scope, event, "detail")
+        .and_then(|value| value.int32_value(scope))
+        .unwrap_or_default();
     let runtime = unsafe { &*runtime_ptr };
-    if is_disabled_form_control(runtime, handle) {
+    let label = runtime.dom_host().is_html_element_named(target, "label")
+        && label_activation_control_handle(runtime, target).is_some();
+    if !label && !dispatch_dom_activate(scope, runtime_ptr, target, composed, detail) {
+        return;
+    }
+    let Some(handle) = activation_target else {
+        return;
+    };
+    if is_disabled_form_control(unsafe { &*runtime_ptr }, handle) {
         return;
     }
     let x = crate::context_bootstrap::event_attribute(scope, event, "clientX")
@@ -1105,6 +1166,9 @@ pub(crate) fn perform_click_default_action_for_dispatched_event(
         ClickEventSource::Script,
         &[],
     );
+    if label {
+        dispatch_dom_activate(scope, runtime_ptr, target, composed, detail);
+    }
 }
 
 pub(crate) enum DispatchedClickLegacyActivation {
