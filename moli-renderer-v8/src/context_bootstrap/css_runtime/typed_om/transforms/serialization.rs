@@ -9,7 +9,14 @@ fn component<'s>(
     let items = operands(scope, object)?;
     let text = |scope: &mut v8::PinScope<'s, '_>, index| {
         let value = item(scope, items, index)?;
-        let instance = moli_webapi_declare::WebApiInstance::from_object(scope, value)?;
+        let instance = moli_webapi_declare::WebApiInstance::resolve_any(
+            scope,
+            value,
+            &[
+                web_api_interfaces::CSSNumericValue::DESCRIPTOR,
+                web_api_interfaces::CSSKeywordValue::DESCRIPTOR,
+            ],
+        )?;
         if instance.implements(scope, web_api_interfaces::CSSMathValue::DESCRIPTOR) {
             math::serialize_transform_argument(scope, instance.target())
         } else {

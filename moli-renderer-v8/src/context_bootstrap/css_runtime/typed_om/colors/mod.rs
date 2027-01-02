@@ -1,6 +1,6 @@
 use super::*;
 use crate::web_api_interfaces;
-use moli_webapi_declare::WebApiInstance;
+use moli_webapi_declare::{WebApiInstance, WebApiInterfaceDescriptor, WebApiPayload};
 use style::color::ColorSpace;
 use style::moli_declaration_block::{ColorChannel, TypedColor};
 use style::servo_arc::Arc;
@@ -45,6 +45,10 @@ macro_rules! color_interfaces {
                 match self { $(Self::$function => $name,)+ }
             }
 
+            fn interface(self) -> WebApiInterfaceDescriptor {
+                match self { $(Self::$function => web_api_interfaces::$interface::DESCRIPTOR,)+ }
+            }
+
             fn space(self) -> ColorSpace {
                 match self { $(Self::$function => ColorSpace::$space,)+ }
             }
@@ -71,13 +75,13 @@ macro_rules! color_interfaces {
             #[derive(WebApiFunctionTemplate)]
             #[webapi(interface = web_api_interfaces::$interface, enumerable, signature)]
             struct $prototype {
-                #[webapi(accessor_property, resolved_getter = component_getter, resolved_setter = component_setter, data = v8::Integer::new(scope, 0))]
+                #[webapi(accessor_property, resolved_getter = component_getter::<0>, resolved_setter = component_setter::<0>)]
                 $r: (),
-                #[webapi(accessor_property, resolved_getter = component_getter, resolved_setter = component_setter, data = v8::Integer::new(scope, 1))]
+                #[webapi(accessor_property, resolved_getter = component_getter::<1>, resolved_setter = component_setter::<1>)]
                 $g: (),
-                #[webapi(accessor_property, resolved_getter = component_getter, resolved_setter = component_setter, data = v8::Integer::new(scope, 2))]
+                #[webapi(accessor_property, resolved_getter = component_getter::<2>, resolved_setter = component_setter::<2>)]
                 $b: (),
-                #[webapi(accessor_property, resolved_getter = component_getter, resolved_setter = component_setter, data = v8::Integer::new(scope, 3))]
+                #[webapi(accessor_property, resolved_getter = component_getter::<3>, resolved_setter = component_setter::<3>)]
                 alpha: (),
             }
 
@@ -125,29 +129,44 @@ fn deferred(value: &ColorChannel) -> bool {
     matches!(value, ColorChannel::Math(_) | ColorChannel::Projected(..))
 }
 
-// Field zero holds the Web IDL interface ID. Each fixed-arity color has
-// four more fields. Empty components still belong to the native source.
-const FIRST_COMPONENT_FIELD: usize = 1;
+// Fixed-arity colors have four components. Empty fields still belong to
+// the native source. Resolve the layout once for each read or mutation.
+const COMPONENTS: WebApiPayload = WebApiPayload::new(4);
 
-fn set_field(color: v8::Local<'_, v8::Object>, index: usize, value: v8::Local<'_, v8::Object>) {
-    assert!(color.set_internal_field(FIRST_COMPONENT_FIELD + index, value.into()));
+#[derive(Clone, Copy)]
+struct ColorFields<'s> {
+    color: v8::Local<'s, v8::Object>,
+    offset: usize,
 }
 
-fn store_components(color: v8::Local<'_, v8::Object>, values: [v8::Local<'_, v8::Object>; 4]) {
-    for (index, value) in values.into_iter().enumerate() {
-        set_field(color, index, value);
+impl<'s> ColorFields<'s> {
+    fn new(color: v8::Local<'s, v8::Object>) -> Option<Self> {
+        Some(Self {
+            color,
+            offset: COMPONENTS.offset(color)?,
+        })
+    }
+
+    fn get(self, scope: &v8::PinScope<'s, '_>, index: usize) -> Option<v8::Local<'s, v8::Object>> {
+        self.color
+            .get_internal_field(scope, self.offset + index)?
+            .try_into()
+            .ok()
+    }
+
+    fn set(self, index: usize, value: v8::Local<'_, v8::Object>) {
+        assert!(
+            self.color
+                .set_internal_field(self.offset + index, value.into())
+        );
     }
 }
 
-fn field<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    color: v8::Local<'s, v8::Object>,
-    index: usize,
-) -> Option<v8::Local<'s, v8::Object>> {
-    color
-        .get_internal_field(scope, FIRST_COMPONENT_FIELD + index)?
-        .try_into()
-        .ok()
+fn store_components(color: v8::Local<'_, v8::Object>, values: [v8::Local<'_, v8::Object>; 4]) {
+    let fields = ColorFields::new(color).expect("CSS color channels");
+    for (index, value) in values.into_iter().enumerate() {
+        fields.set(index, value);
+    }
 }
 
 fn component<'s>(
@@ -155,23 +174,23 @@ fn component<'s>(
     instance: WebApiInstance<'s>,
     index: usize,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let color = instance.target();
-    if let Some(value) = field(scope, color, index) {
+    let fields = ColorFields::new(instance.target())?;
+    if let Some(value) = fields.get(scope, index) {
         return Some(value);
     }
-    install_component(scope, instance, index, None)
+    install_component(scope, instance, fields, index, None)
 }
 
 fn install_component<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: WebApiInstance<'s>,
+    fields: ColorFields<'s>,
     index: usize,
     replacement: Option<v8::Local<'s, v8::Object>>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let color = instance.target();
     crate::native_value::materialize_parsed_color(scope, instance, |scope, parsed| {
         let channels = parsed_channels(parsed)?;
-        let realm = color.get_creation_context(scope)?;
+        let realm = fields.color.get_creation_context(scope)?;
         let scope = &mut v8::ContextScope::new(scope, realm);
         let mut factory = StyleValueFactory::default();
         let value = match replacement {
@@ -186,16 +205,16 @@ fn install_component<'s>(
             && !channels
                 .iter()
                 .enumerate()
-                .any(|(i, ch)| i != index && deferred(ch) && field(scope, color, i).is_none());
+                .any(|(i, ch)| i != index && deferred(ch) && fields.get(scope, i).is_none());
         if complete {
             for (i, channel) in channels.iter().enumerate() {
-                if i != index && field(scope, color, i).is_none() {
+                if i != index && fields.get(scope, i).is_none() {
                     let literal = channels::bind_one(scope, &mut factory, channel)?;
-                    set_field(color, i, literal);
+                    fields.set(i, literal);
                 }
             }
         }
-        set_field(color, index, value);
+        fields.set(index, value);
         Some((value, complete))
     })
 }
@@ -218,12 +237,10 @@ pub(super) fn install<'s>(
     let prototype = template.prototype_template(scope);
     if name == "CSSColor" {
         predefined::install(scope, prototype);
-    } else if Kind::from_name(name).is_some() {
-        assert!(
-            template
-                .instance_template(scope)
-                .set_internal_field_count(FIRST_COMPONENT_FIELD + 4)
-        );
+    } else if let Some(kind) = Kind::from_name(name) {
+        COMPONENTS
+            .install(scope, kind.interface(), template)
+            .expect("CSS color channels");
         install_class(scope, prototype, name);
     }
 }
@@ -267,31 +284,23 @@ fn constructor_arguments<'s>(
     ])
 }
 
-fn component_getter<'s>(
+fn component_getter<'s, const INDEX: usize>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: WebApiInstance<'s>,
-    args: v8::FunctionCallbackArguments<'s>,
+    _args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let index = args
-        .data()
-        .uint32_value(scope)
-        .expect("color channel index");
-    if let Some(value) = component(scope, instance, index as usize) {
+    if let Some(value) = component(scope, instance, INDEX) {
         rv.set(value.into());
     }
 }
 
-fn component_setter<'s>(
+fn component_setter<'s, const INDEX: usize>(
     scope: &mut v8::PinScope<'s, '_>,
     instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     _rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let index = args
-        .data()
-        .uint32_value(scope)
-        .expect("color channel index");
     let Some(kind) = Kind::of(instance) else {
         throw_type_error(scope, "Illegal invocation");
         return;
@@ -300,21 +309,20 @@ fn component_setter<'s>(
     let Some(operand) = arguments::convert(
         scope,
         args.get(0),
-        kind.operand_type(index as usize),
+        kind.operand_type(INDEX),
         webidl::Context::argument("CSS color component", 1),
     ) else {
         return;
     };
     let scope = &mut v8::ContextScope::new(scope, realm);
     if let Some(value) =
-        StyleValueFactory::default().rectify(scope, operand, kind.component_types()[index as usize])
+        StyleValueFactory::default().rectify(scope, operand, kind.component_types()[INDEX])
     {
-        let index = index as usize;
-        let color = instance.target();
-        if field(scope, color, index).is_some() {
-            set_field(color, index, value);
+        let fields = ColorFields::new(instance.target()).expect("CSS color channels");
+        if fields.get(scope, INDEX).is_some() {
+            fields.set(INDEX, value);
         } else {
-            install_component(scope, instance, index, Some(value));
+            install_component(scope, instance, fields, INDEX, Some(value));
         }
     }
 }

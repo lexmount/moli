@@ -101,7 +101,8 @@ pub(in crate::context_bootstrap::css_runtime::typed_om) fn snapshot<'s>(
         )));
     };
     // Even a non-leading component can be edited before the first write.
-    if (0..4).all(|i| field(scope, color, i).is_none()) {
+    let fields = ColorFields::new(color)?;
+    if (0..4).all(|i| fields.get(scope, i).is_none()) {
         return crate::native_value::parsed_color(scope, instance);
     }
     let mut read = |index| {
