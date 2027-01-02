@@ -3552,7 +3552,10 @@ impl<N: Copy + Debug + Eq + Hash> taffy::LayoutContainingBlock for LayoutWorld<N
         }
 
         let item = &self.boxes[LayoutBoxId::from_taffy(node)];
-        if item.is_button_element() {
+        let is_button = item
+            .element_semantics()
+            .is_some_and(|element| element.is_html_element("button"));
+        if is_button {
             // Buttons borrow the table's intrinsic width for normal flow only.
             // Between two insets they fill the space, as other boxes do.
             style.clear_table();

@@ -37,7 +37,6 @@ async fn an_empty_button_over_the_page_takes_the_clicks() {
 
     ctx.capture_fixture_layout(None).await;
 
-    // Away from the center, where a button of zero size could still be hit.
     for (id, point) in [(80, (150, 10)), (90, (20, 100))] {
         assert_eq!(click(&mut ctx, id, point).await, "cover", "at {point:?}");
     }

@@ -64,6 +64,8 @@ async fn positioned_buttons_fill_the_space_between_their_insets() {
             Vec::new(),
             Url::parse("https://example.com/positioned-buttons.html")?,
         );
+        page.vm_mut()
+            .set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
         page.vm_mut().eval(
             r#"
             document.head.innerHTML = `<style>
@@ -72,6 +74,10 @@ async fn positioned_buttons_fill_the_space_between_their_insets() {
                 .fill { position: absolute; inset: 0 }
                 button { border: 0; padding: 0; margin: 0 }
                 span { display: inline-block; width: 40px; height: 20px; vertical-align: top }
+                .generated::before {
+                    content: ''; display: table; position: absolute; inset: 0;
+                    border-left: 40px solid; border-top: 20px solid;
+                }
             </style>`;
             window.sizeOf = (tag, className, style, hostStyle) => {
                 document.body.innerHTML =
@@ -146,26 +152,19 @@ async fn positioned_buttons_fill_the_space_between_their_insets() {
         // The same button in and out of flow, and a generated table.
         let changes = page.vm_mut().eval(
             r#"
-            document.head.insertAdjacentHTML('beforeend', `<style>
-                .generated::before {
-                    content: ''; display: table; position: absolute; inset: 0;
-                    border-left: 40px solid; border-top: 20px solid;
-                }
-            </style>`);
             document.body.innerHTML =
-                '<div class=host><button><span></span></button></div><div class="host generated"></div>';
+                '<div class=host><button><span></span></button><div class=generated></div></div>';
             const button = document.querySelector('button');
             const sizes = ['', 'fill', ''].map(className => {
                 button.className = className;
                 const { width, height } = button.getBoundingClientRect();
                 return [width, height];
             });
-            const { width, height } =
-                getComputedStyle(document.querySelector('.generated'), '::before');
-            JSON.stringify([...sizes, [width, height]])
+            const classAt = (x, y) => document.elementFromPoint(x, y).className;
+            JSON.stringify([...sizes, classAt(20, 10), classAt(150, 100)])
             "#,
         )?;
-        assert_eq!(changes, r#"[[40,20],[300,200],[40,20],["0px","0px"]]"#);
+        assert_eq!(changes, r#"[[40,20],[300,200],[40,20],"generated","host"]"#);
         Ok::<_, anyhow::Error>(())
     })
     .await
