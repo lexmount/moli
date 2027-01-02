@@ -703,14 +703,6 @@ fn find_constructor_spec(name: &str) -> Result<self::specs::ConstructorSpec> {
         .ok_or_else(|| anyhow!("missing context bootstrap constructor spec `{name}`"))
 }
 
-#[cfg(test)]
-pub(crate) fn build_named_constructor_template<'s>(
-    scope: &mut v8::PinScope<'s, '_, ()>,
-    name: &str,
-) -> Result<v8::Local<'s, v8::FunctionTemplate>> {
-    build_constructor_template(scope, find_constructor_spec(name)?)
-}
-
 /// Installs a Worker interface which still owns bootstrap-time concrete state
 /// outside the shared lazy template registry.
 fn install_worker_constructor(
@@ -766,9 +758,8 @@ pub(crate) fn prepare_worker_event_target_template<'s>(
     exposed_interfaces::prepare_worker_event_target_template(scope, realm_kind)
 }
 
-// A template override supplies a V8 callback outside the normal native
-// allocation path. Plan it without building its template so an inherited
-// member can account for every possible receiver before installation.
+// Choose the realm-specific builder without forcing a lazy template.
+// Overrides have the same initialization contract as native builders.
 type TemplateOverride = for<'s, 'i> fn(
     &mut v8::PinScope<'s, 'i, ()>,
     self::specs::ConstructorSpec,
@@ -812,7 +803,10 @@ fn template_override(
             Ok(template)
         },
         "AbortSignal" => |scope, spec, _| {
-            let template = WorkerAbortSignalTemplateDeclaration::build(scope);
+            let template = WorkerAbortSignalTemplateDeclaration::build_with_constructor(
+                scope,
+                moli_webapi_declare::WebApiConstructor::Canonical,
+            );
             template.read_only_prototype();
             exposed_interfaces::install_interface_template_metadata(
                 scope,
@@ -822,7 +816,10 @@ fn template_override(
             Ok(template)
         },
         "AbortController" => |scope, spec, _| {
-            let template = WorkerAbortControllerTemplateDeclaration::build(scope);
+            let template = WorkerAbortControllerTemplateDeclaration::build_with_constructor(
+                scope,
+                moli_webapi_declare::WebApiConstructor::Canonical,
+            );
             template.read_only_prototype();
             exposed_interfaces::install_interface_template_metadata(
                 scope,
@@ -846,12 +843,10 @@ fn template_override(
 
 #[derive(Clone, Copy)]
 enum TemplateBuilder {
-    // Canonical constructors own native initialization through return.
-    // They cannot publish a provisional object, even on failure. A builder
-    // which invokes script with that receiver must use an override instead.
+    // Built-in constructors, including realm-specific overrides, keep the
+    // provisional receiver private until native initialization succeeds.
     Native,
     Reflector,
-    Mixed,
     Override(TemplateOverride),
 }
 
@@ -873,12 +868,6 @@ fn build_profiled_exposed_interface_template<'s>(
         TemplateBuilder::Reflector => {
             build_constructor_template_for_profile(scope, spec, profile, WebApiConstructor::Handle)?
         }
-        TemplateBuilder::Mixed => build_constructor_template_for_profile(
-            scope,
-            spec,
-            profile,
-            WebApiConstructor::Callback,
-        )?,
     };
     if profile == exposed_interfaces::TemplateBuildProfile::Window
         && spec.interface.name() == "XMLHttpRequest"
@@ -976,14 +965,14 @@ struct WorkerAbortSignalTemplateDeclaration {
     #[webapi(
         method = "throwIfAborted",
         length = 0,
-        resolved_callback = crate::worker::abort::worker_abort_signal_throw_if_aborted_callback
+        callback = crate::worker::abort::worker_abort_signal_throw_if_aborted_callback
     )]
     throw_if_aborted: (),
 
-    #[webapi(accessor_property, resolved_getter = crate::worker::abort::worker_abort_signal_aborted_getter_function)]
+    #[webapi(accessor_property, getter = crate::worker::abort::worker_abort_signal_aborted_getter_function)]
     aborted: (),
 
-    #[webapi(accessor_property, resolved_getter = crate::worker::abort::worker_abort_signal_reason_getter_function)]
+    #[webapi(accessor_property, getter = crate::worker::abort::worker_abort_signal_reason_getter_function)]
     reason: (),
 
     #[webapi(
@@ -1004,14 +993,14 @@ struct WorkerAbortSignalTemplateDeclaration {
 struct WorkerAbortControllerTemplateDeclaration {
     #[webapi(
         accessor_property,
-        resolved_getter = crate::worker::abort::worker_abort_controller_signal_getter
+        getter = crate::worker::abort::worker_abort_controller_signal_getter
     )]
     signal: (),
 
     #[webapi(
         method = "abort",
         length = 0,
-        resolved_callback = crate::worker::abort::worker_abort_controller_abort_callback
+        callback = crate::worker::abort::worker_abort_controller_abort_callback
     )]
     abort: (),
 }

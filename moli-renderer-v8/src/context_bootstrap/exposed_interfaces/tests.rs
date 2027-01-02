@@ -306,33 +306,25 @@ fn receiver_adapters_follow_the_constructor_graph_without_building_descendants()
     use super::metadata::TemplateBuildProfile;
     use moli_webapi_declare::__private::prototype_member_signature;
     crate::ensure_v8_for_test();
-    for (profile, owner, child, direct) in [
-        (
-            TemplateBuildProfile::Window,
-            "EventTarget",
-            "AbortSignal",
-            true,
-        ),
+    for (profile, owner, child) in [
+        (TemplateBuildProfile::Window, "EventTarget", "AbortSignal"),
         (
             TemplateBuildProfile::DedicatedWorker,
             "EventTarget",
             "AbortSignal",
-            false,
         ),
-        (TemplateBuildProfile::Window, "Node", "HTMLDivElement", true),
-        (TemplateBuildProfile::Window, "Event", "MessageEvent", true),
-        (TemplateBuildProfile::Window, "AbstractRange", "Range", true),
+        (TemplateBuildProfile::Window, "Node", "HTMLDivElement"),
+        (TemplateBuildProfile::Window, "Event", "MessageEvent"),
+        (TemplateBuildProfile::Window, "AbstractRange", "Range"),
         (
             TemplateBuildProfile::Window,
             "BaseAudioContext",
             "AudioContext",
-            true,
         ),
         (
             TemplateBuildProfile::DedicatedWorker,
             "Event",
             "MessageEvent",
-            true,
         ),
     ] {
         let mut isolate = v8::Isolate::new(Default::default());
@@ -347,14 +339,13 @@ fn receiver_adapters_follow_the_constructor_graph_without_building_descendants()
         let prototype = template.prototype_template(scope);
         let descriptor = crate::web_api_interfaces::descriptor(owner).unwrap();
         let member = prototype_member_signature(scope, descriptor, prototype).unwrap();
-        assert_eq!(member.published, direct, "{profile:?} {owner}");
+        assert!(member.published, "{profile:?} {owner}");
         assert_eq!(registry.build_count(child), 0);
         registry.get_or_build_template(scope, child).unwrap();
-        assert_eq!(
+        assert!(
             prototype_member_signature(scope, descriptor, prototype)
                 .unwrap()
-                .published,
-            direct
+                .published
         );
     }
 }
@@ -995,6 +986,48 @@ fn in_each_worker(check: impl Fn(&mut v8::PinScope<'_, '_>, super::RealmKind)) {
         super::initialize_realm_interface_registry(scope, realm).expect("worker intrinsics");
         check(scope, realm);
     }
+}
+
+#[test]
+fn worker_overrides_use_canonical_templates_without_a_provisional_controller() {
+    in_each_worker(|scope, realm| {
+        let registry = super::ExposedInterfaceTemplateRegistry::current(scope).unwrap();
+        for name in [
+            "EventTarget",
+            "AbortSignal",
+            "AbortController",
+            "DOMMatrixReadOnly",
+            "DOMMatrix",
+            "EventSource",
+            "StorageManager",
+        ] {
+            let id = registry.id_by_name(name).unwrap();
+            let template = registry.get_or_build_template(scope, id).unwrap();
+            assert_eq!(
+                template.instance_template(scope).internal_field_count(),
+                0,
+                "{realm:?} {name}"
+            );
+        }
+        // This scaffold installs the realm but has no running worker or
+        // signal store. A failed initialization must not return `this`.
+        let source = v8str(
+            scope,
+            r#"(() => {
+            try { new AbortController(); } catch (error) {
+                return error instanceof TypeError && error.message.includes("active worker");
+            }
+            return false;
+        })()"#,
+        );
+        let script = v8::Script::compile(scope, source, None).unwrap();
+        assert!(
+            crate::script_execution::execute_compiled_script(scope, script)
+                .unwrap()
+                .is_true(),
+            "{realm:?}"
+        );
+    });
 }
 
 #[test]

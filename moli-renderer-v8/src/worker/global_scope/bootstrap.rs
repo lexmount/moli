@@ -485,14 +485,18 @@ pub(in crate::worker) fn prepare_worker_global_scope_templates<'s>(
     moli_webapi_declare::register_web_api_constructor(
         scope,
         web_api_interfaces::WorkerGlobalScope::DESCRIPTOR,
-        worker,
+        moli_webapi_declare::WebApiConstructor::Canonical(worker),
     )?;
     font_loading::install_worker_font_source_template(scope, worker);
     let specific_worker = worker_global_scope_template(scope, interface);
     specific_worker.inherit(worker);
     let descriptor = web_api_interfaces::descriptor(interface)
         .expect("worker globals must have a declared Web IDL interface");
-    moli_webapi_declare::register_web_api_constructor(scope, descriptor, specific_worker)?;
+    moli_webapi_declare::register_web_api_constructor(
+        scope,
+        descriptor,
+        moli_webapi_declare::WebApiConstructor::Canonical(specific_worker),
+    )?;
     specific_worker
         .instance_template(scope)
         .set_immutable_proto();

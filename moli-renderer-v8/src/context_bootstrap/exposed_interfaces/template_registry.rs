@@ -82,29 +82,6 @@ impl ExposedInterfaceTemplateRegistry {
                 templates[id.index()].builder = TemplateBuilder::Reflector;
             }
         }
-        // Record callback ancestors before materializing any template.
-        // Mixed parents retain initialization checks on inherited members
-        // even when a callback child is loaded much later.
-        for member in metadata.entries() {
-            if !matches!(
-                templates[member.id.index()].builder,
-                TemplateBuilder::Override(_)
-            ) {
-                continue;
-            }
-            let mut parent = member.parent;
-            while let Some(id) = parent {
-                let entry = &mut templates[id.index()];
-                if matches!(
-                    entry.builder,
-                    TemplateBuilder::Mixed | TemplateBuilder::Override(_)
-                ) {
-                    break;
-                }
-                entry.builder = TemplateBuilder::Mixed;
-                parent = metadata.entries()[id.index()].parent;
-            }
-        }
         let registry = Rc::new(Self {
             metadata,
             specs,

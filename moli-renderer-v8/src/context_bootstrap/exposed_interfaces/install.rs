@@ -460,7 +460,11 @@ pub(in crate::context_bootstrap) fn install_interface_template_metadata<'s>(
     template: v8::Local<'s, v8::FunctionTemplate>,
     interface: moli_webapi_declare::WebApiInterfaceDescriptor,
 ) -> Result<()> {
-    moli_webapi_declare::register_web_api_constructor(scope, interface, template)?;
+    moli_webapi_declare::register_web_api_constructor(
+        scope,
+        interface,
+        moli_webapi_declare::WebApiConstructor::Canonical(template),
+    )?;
     install_interface_template_tag(scope, template, interface);
     Ok(())
 }
