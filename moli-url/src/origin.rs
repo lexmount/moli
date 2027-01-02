@@ -1,10 +1,11 @@
 use std::borrow::Cow;
-use url::{Host, Url};
+use url::{Host, Position, Url};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TupleOrigin {
     ascii_serialization: String,
-    unicode_serialization: String,
+    // The Unicode representation only needs separate storage for IDNs.
+    unicode_serialization: Option<String>,
 }
 
 impl TupleOrigin {
@@ -13,7 +14,9 @@ impl TupleOrigin {
     }
 
     pub fn unicode_serialization(&self) -> &str {
-        &self.unicode_serialization
+        self.unicode_serialization
+            .as_deref()
+            .unwrap_or(&self.ascii_serialization)
     }
 }
 
@@ -34,15 +37,17 @@ impl WebOrigin {
         let Some(origin_url) = tuple_origin_url(url) else {
             return Self::Opaque;
         };
-        let origin = origin_url.origin();
-        if origin.is_tuple() {
-            Self::Tuple(TupleOrigin {
-                ascii_serialization: origin.ascii_serialization(),
-                unicode_serialization: origin.unicode_serialization(),
-            })
-        } else {
-            Self::Opaque
-        }
+        let ascii_serialization = serialize_tuple(&origin_url);
+        // Keep rust-url's IDNA handling for domains. IP literals have
+        // identical ASCII and Unicode serializations.
+        let unicode_serialization = origin_url
+            .domain()
+            .map(|_| origin_url.origin().unicode_serialization())
+            .filter(|s| *s != ascii_serialization);
+        Self::Tuple(TupleOrigin {
+            ascii_serialization,
+            unicode_serialization,
+        })
     }
 
     /// Restore a serialized tuple origin; null and invalid URLs remain opaque.
@@ -54,7 +59,14 @@ impl WebOrigin {
 
     /// Compare a URL using origin semantics, including opaque-origin isolation.
     pub fn same_origin_url(&self, url: &Url) -> bool {
-        self.same_origin(&Self::from_url(url))
+        let Self::Tuple(origin) = self else {
+            return false;
+        };
+        let Some(url) = tuple_origin_url(url) else {
+            return false;
+        };
+        let (prefix, authority) = tuple_parts(&url);
+        origin.ascii_serialization().strip_prefix(prefix) == Some(authority)
     }
 
     pub fn is_opaque(&self) -> bool {
@@ -107,23 +119,50 @@ pub fn tuple_origin_url(url: &Url) -> Option<Cow<'_, Url>> {
     } else {
         Cow::Borrowed(url)
     };
-    origin_url.origin().is_tuple().then_some(origin_url)
+    matches!(origin_url.scheme(), "ftp" | "http" | "https" | "ws" | "wss").then_some(origin_url)
+}
+
+// Only called for tuple URLs. Url already canonicalized the scheme,
+// host (including IPv6 brackets) and port, omitting the default port.
+// Split at the credential boundaries so no userinfo can enter an origin.
+fn tuple_parts(url: &Url) -> (&str, &str) {
+    (
+        &url[..Position::BeforeUsername],
+        &url[Position::BeforeHost..Position::AfterPort],
+    )
+}
+
+fn serialize_tuple(url: &Url) -> String {
+    let (prefix, authority) = tuple_parts(url);
+    let mut out = String::with_capacity(prefix.len() + authority.len());
+    out.push_str(prefix);
+    out.push_str(authority);
+    out
 }
 
 pub fn origin_ascii_serialization(url: &Url) -> String {
-    WebOrigin::from_url(url).ascii_serialization().to_owned()
+    tuple_origin_url(url).map_or_else(|| "null".to_owned(), |url| serialize_tuple(&url))
 }
 
 pub fn origin_unicode_serialization(url: &Url) -> String {
-    WebOrigin::from_url(url).unicode_serialization().to_owned()
+    tuple_origin_url(url).map_or_else(
+        || "null".to_owned(),
+        |url| url.origin().unicode_serialization(),
+    )
 }
 
 pub fn is_opaque_origin(url: &Url) -> bool {
-    WebOrigin::from_url(url).is_opaque()
+    tuple_origin_url(url).is_none()
 }
 
 pub fn same_origin(left: &Url, right: &Url) -> bool {
-    WebOrigin::from_url(left).same_origin(&WebOrigin::from_url(right))
+    let Some(left) = tuple_origin_url(left) else {
+        return false;
+    };
+    let Some(right) = tuple_origin_url(right) else {
+        return false;
+    };
+    tuple_parts(&left) == tuple_parts(&right)
 }
 
 pub fn parsed_same_origin(left: &str, right: &str) -> bool {
@@ -206,6 +245,92 @@ mod tests {
 
     fn url(input: &str) -> Url {
         Url::parse(input).unwrap()
+    }
+
+    #[test]
+    fn borrowed_tuple_parts_match_the_url_origin() {
+        // Compare to rust-url, keeping our narrower blob path fallback.
+        fn reference(input: &Url) -> Option<url::Origin> {
+            let origin = if input.scheme() == "blob" {
+                let inner = Url::parse(input.path()).ok()?;
+                if !matches!(inner.scheme(), "http" | "https" | "file") {
+                    return None;
+                }
+                inner.origin()
+            } else {
+                input.origin()
+            };
+            origin.is_tuple().then_some(origin)
+        }
+        let mut urls = [
+            "file:///home",
+            "file://example.test/path",
+            "custom://example.test",
+            "data:,x",
+            "about:blank",
+            "blob:null/id",
+            "blob:blob:https://example.test/path",
+        ]
+        .map(url)
+        .to_vec();
+        for (scheme, default) in [
+            ("http", 80),
+            ("https", 443),
+            ("ws", 80),
+            ("wss", 443),
+            ("ftp", 21),
+        ] {
+            for host in [
+                "EXAMPLE.test",
+                "example.test.",
+                "é.test",
+                "xn--9ca.test",
+                "0x7f.1",
+                "[::1]",
+                "[::ffff:192.0.2.128]",
+            ] {
+                let bare = url(&format!("{scheme}://{host}/"));
+                urls.push(url(&format!("blob:{bare}id")));
+                urls.push(bare);
+                urls.push(url(&format!(
+                    "{scheme}://us%40er:pwd@{host}:{default}/a?b#c"
+                )));
+                urls.push(url(&format!("{scheme}://u@{host}:0/b")));
+                urls.push(url(&format!("{scheme}://{host}:65535/")));
+            }
+        }
+        let mut changed = url("https://name:pass@%65xample.test:80/");
+        changed.set_scheme("http").unwrap();
+        urls.push(changed);
+        let expected: Vec<_> = urls.iter().map(reference).collect();
+        for (left, a) in urls.iter().zip(&expected) {
+            let ascii = a
+                .as_ref()
+                .map_or_else(|| "null".into(), url::Origin::ascii_serialization);
+            let unicode = a
+                .as_ref()
+                .map_or_else(|| "null".into(), url::Origin::unicode_serialization);
+            let captured = WebOrigin::from_url(left);
+            assert_eq!(captured.ascii_serialization(), ascii, "{left}");
+            assert_eq!(captured.unicode_serialization(), unicode, "{left}");
+            assert_eq!(origin_ascii_serialization(left), ascii, "{left}");
+            assert_eq!(origin_unicode_serialization(left), unicode, "{left}");
+            assert_eq!(is_opaque_origin(left), a.is_none(), "{left}");
+            for (right, b) in urls.iter().zip(&expected) {
+                let matches = a.is_some() && a == b;
+                assert_eq!(same_origin(left, right), matches, "{left} and {right}");
+                assert_eq!(
+                    captured.same_origin_url(right),
+                    matches,
+                    "{left} and {right}"
+                );
+                assert_eq!(
+                    captured.same_origin(&WebOrigin::from_url(right)),
+                    matches,
+                    "{left} and {right}"
+                );
+            }
+        }
     }
 
     #[test]
