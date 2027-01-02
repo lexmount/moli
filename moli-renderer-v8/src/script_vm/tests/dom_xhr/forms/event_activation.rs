@@ -1123,3 +1123,34 @@ fn detaching_a_popover_in_beforetoggle_leaves_it_closed_on_reinsertion() {
         .unwrap();
     assert_eq!(result, "1|false|true");
 }
+
+#[test]
+fn range_step_base_uses_the_minimum_after_attribute_changes() {
+    let mut vm = new_parsed_test_vm("https://forms.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const input = document.createElement('input');
+  input.type = 'range';
+  input.max = '9';
+  input.min = '2';
+  input.step = '2';
+  input.value = '3';
+  const log = [input.value];
+  input.stepUp();
+  log.push(input.value);
+  input.min = '1';
+  input.value = '5';
+  log.push(input.value);
+  input.stepDown();
+  log.push(input.value);
+  input.value = '99';
+  log.push(input.value);
+  return log.join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "4|6|5|3|9");
+}
