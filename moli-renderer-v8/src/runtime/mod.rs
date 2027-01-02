@@ -949,4 +949,4 @@ pub(super) fn earliest_deadline(
 #[cfg(test)]
 mod tests;
 
-pub(crate) use page_surface::AuxiliaryDocumentResponseReceiver;
+pub(crate) use page_surface::{AuxiliaryDocument, AuxiliaryDocumentResponseReceiver};

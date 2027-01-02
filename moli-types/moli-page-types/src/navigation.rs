@@ -7,10 +7,9 @@
 
 mod generated;
 
-pub use generated::{NETWORK_ERROR_PAGE_URL, error_document};
-use moli_fetch::{RawResponse, ResponseBody, ResponseHead, StreamingRawResponse};
+pub use generated::{GeneratedDocument, NETWORK_ERROR_PAGE_URL};
+use moli_fetch::{ResponseBody, ResponseHead, StreamingRawResponse};
 use moli_web_mime::{DocumentMime, document_mime, response_headers_indicate_attachment_download};
-use url::Url;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum FrameTarget {
@@ -86,10 +85,8 @@ impl NavigationPlan {
         }
     }
 
-    pub fn captured(head: &mut ResponseHead, length: usize) -> NavigationAction<DocumentInput> {
-        Self::for_main(head)
-            .resolve(length != 0)
-            .prepare(&head.final_url)
+    pub fn captured(head: &mut ResponseHead, length: usize) -> NavigationOutcome {
+        Self::for_main(head).resolve(length != 0)
     }
 
     fn resolve(self, has_body: bool) -> NavigationOutcome {
@@ -202,59 +199,9 @@ impl NavigationOutcome {
         }
     }
 
-    /// Resolve browser-generated document input once, independent of the
-    /// original body's transport. Only Response consumes the original bytes.
-    pub fn prepare(self, url: &Url) -> NavigationAction<DocumentInput> {
-        match self {
-            Self::Commit(DocumentSource::Response) => {
-                NavigationAction::Document(DocumentInput::Response)
-            }
-            Self::Commit(DocumentSource::Image) => {
-                NavigationAction::Document(DocumentInput::Generated {
-                    response: Box::new(generated::image_document(url)),
-                    error: None,
-                })
-            }
-            Self::ErrorPage(error) => {
-                NavigationAction::Document(DocumentInput::error_page(url, error))
-            }
-            Self::Retain(reason) => NavigationAction::Retain(reason),
-            Self::Download(action) => NavigationAction::Download(action),
-        }
-    }
-}
-
-/// Frame owners attach a renderer reservation only to a document.
-pub enum NavigationAction<D> {
-    Document(D),
-    Retain(RetainReason),
-    Download(DownloadAction),
-}
-
-impl<D> NavigationAction<D> {
-    pub fn map_document<T>(self, f: impl FnOnce(D) -> T) -> NavigationAction<T> {
-        match self {
-            Self::Document(document) => NavigationAction::Document(f(document)),
-            Self::Retain(reason) => NavigationAction::Retain(reason),
-            Self::Download(action) => NavigationAction::Download(action),
-        }
-    }
-}
-
-pub enum DocumentInput {
-    Response,
-    Generated {
-        response: Box<RawResponse>,
-        error: Option<NavigationError>,
-    },
-}
-
-impl DocumentInput {
-    pub fn error_page(url: &Url, error: NavigationError) -> Self {
-        Self::Generated {
-            response: Box::new(error_document(url, &error)),
-            error: Some(error),
-        }
+    /// Reserve a renderer only for outcomes that will replace the document.
+    pub fn commits_document(&self) -> bool {
+        matches!(self, Self::Commit(_) | Self::ErrorPage(_))
     }
 }
 

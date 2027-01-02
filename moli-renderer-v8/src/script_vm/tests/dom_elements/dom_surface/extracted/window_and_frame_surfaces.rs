@@ -1221,22 +1221,39 @@ fn child_webassembly_constructors_use_newtarget_child_realm_default_prototype() 
         r#"{"namespaceIsSeparate":true,"constructorFunctionPrototype":true,"moduleDirect":true,"moduleBound":true,"moduleProxy":true,"moduleProxyBound":true,"memoryProxy":true,"compileErrorDirect":true,"moduleTopRealm":true,"moduleIntrinsicSurvivesNamespaceReplacement":true}"#
     );
 }
-#[test]
-fn targeted_anchor_click_reports_same_document_hash_change_for_child_window() {
-    let mut vm = new_storage_html_test_vm("https://targeted-child-hash.test/page.html");
-
+#[tokio::test]
+async fn targeted_anchor_click_reports_same_document_hash_change_for_child_window() {
+    let server = StaticHttpServer::spawn(1).await;
+    let base = server.base_url().origin().ascii_serialization();
+    let loader = static_http_loader([]);
+    let mut vm =
+        new_storage_page_task_executor_test_vm_with_loader(&format!("{base}/page.html"), &loader);
+    vm.exec(
+        r#"
+const frame = document.createElement('iframe');
+frame.name = 'target';
+frame.onload = () => { globalThis.frameLoaded = true; };
+frame.src = '/child.html';
+document.body.appendChild(frame);
+"#,
+        None,
+    )
+    .unwrap();
+    advance_page_task_executor_until_eval_equals(
+        &mut vm,
+        &loader,
+        "String(globalThis.frameLoaded)",
+        "true",
+        "targeted child load",
+    )
+    .await;
     let result = vm
         .eval(
             r#"
-const frame = document.createElement('iframe');
-frame.name = 'target';
-const root = document.body || document.documentElement || document;
-root.appendChild(frame);
-frame.contentWindow.history.pushState(null, '', '/child.html');
 const link = document.createElement('a');
 link.href = '/child.html#next';
 link.target = 'target';
-root.appendChild(link);
+document.body.appendChild(link);
 let seen = [];
 frame.contentWindow.navigation.onnavigate = e => {
   seen.push([
@@ -1252,10 +1269,7 @@ seen.join('|')
         )
         .expect("targeted same-document anchor click should dispatch child navigate");
 
-    assert_eq!(
-        result,
-        "true,true,https://targeted-child-hash.test/child.html#next,-1"
-    );
+    assert_eq!(result, format!("true,true,{base}/child.html#next,-1"));
 }
 #[test]
 fn window_load_uses_original_event_after_global_constructors_are_deleted() {
@@ -1369,6 +1383,7 @@ globalThis.__migratedFrame = frame;
 globalThis.__migratedWindow = frame.contentWindow;
 globalThis.__migratedWindow.localStorage.setItem("before", "same-origin");
 frame.src = "data:text/html,<body>cross-origin</body>";
+frame.removeAttribute("srcdoc");
 "#,
         None,
     )
@@ -1517,6 +1532,7 @@ globalThis.__roundTripWindow = frame.contentWindow;
     vm.exec(
         r#"
 __roundTripFrame.src = "data:text/html,<body>cross-origin</body>";
+__roundTripFrame.removeAttribute("srcdoc");
 "#,
         None,
     )

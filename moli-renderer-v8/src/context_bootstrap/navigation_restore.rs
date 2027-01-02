@@ -113,10 +113,28 @@ impl<'a> HistoryDestination<'a> {
 /// The browser selects the operation. The renderer owns the entry keys and state.
 pub(crate) struct BrowserHistoryCommit<'a> {
     pub(crate) destination: HistoryDestination<'a>,
-    pub(crate) update: BrowserHistoryUpdate,
+    pub(crate) update: &'a BrowserHistoryUpdate,
 }
 
 impl BrowserHistoryCommit<'_> {
+    pub(crate) fn bind_entry(
+        update: &BrowserHistoryUpdate,
+        url: &str,
+        seed: &mut Option<NavigationHistoryEntrySeed>,
+    ) {
+        let seed = seed.get_or_insert_with(|| {
+            let mut initial = moli_page_types::initial_navigation_history_seed(true, url);
+            super::session_history::capture_root_for_navigation(
+                JointSessionHistory::new(update.position),
+                &mut initial,
+            );
+            initial
+        });
+        if let Some(entry) = moli_page_types::CommittedHistoryEntry::from_seed(seed) {
+            update.commit(entry);
+        }
+    }
+
     pub(crate) fn capture_window(
         &self,
         scope: &mut v8::PinScope<'_, '_>,
@@ -163,25 +181,27 @@ impl BrowserHistoryCommit<'_> {
 
     fn seed(
         &self,
-        entries: Vec<moli_page_types::NavigationHistorySerializedEntry>,
+        mut entries: Vec<moli_page_types::NavigationHistorySerializedEntry>,
         current: u32,
-        history: JointSessionHistory,
+        mut history: JointSessionHistory,
     ) -> Option<NavigationHistoryEntrySeed> {
         let history_url = self.destination.url();
-        let mut seed = match self.update.operation {
-            BrowserHistoryOperation::Navigate(mutation) => {
-                let navigation_index = entries
-                    .iter()
-                    .find(|entry| entry.history_index == current)?
-                    .index;
-                moli_page_types::cross_document_navigation_seed(
-                    entries,
-                    current,
-                    navigation_index,
-                    history_url,
-                    mutation,
-                )
-            }
+        let navigate = |entries: Vec<moli_page_types::NavigationHistorySerializedEntry>,
+                        mutation| {
+            let index = entries
+                .iter()
+                .find(|entry| entry.history_index == current)?
+                .index;
+            Some(moli_page_types::cross_document_navigation_seed(
+                entries,
+                current,
+                index,
+                history_url,
+                mutation,
+            ))
+        };
+        let mut seed = match &self.update.operation {
+            BrowserHistoryOperation::Navigate(mutation) => navigate(entries, *mutation)?,
             BrowserHistoryOperation::ReplaceInitial => {
                 moli_page_types::cross_document_navigation_seed(
                     Vec::new(),
@@ -194,12 +214,44 @@ impl BrowserHistoryCommit<'_> {
             BrowserHistoryOperation::Reload => {
                 moli_page_types::reload_navigation_seed(entries, current)?
             }
-            BrowserHistoryOperation::Traverse => {
-                // A joint step can belong to a child. Resolve the root key at that step
-                // instead of indexing the root's entries with the joint cursor.
-                let delta = i64::try_from(self.update.position.index()).ok()?
-                    - i64::try_from(history.position().index()).ok()?;
-                let step = history.step_by_delta(delta)?;
+            BrowserHistoryOperation::Traverse {
+                step: Some(step),
+                saved,
+            } if !history.contains_step(*step) => {
+                // The response is already in flight when a push removes its
+                // destination. Append the selected item after the live cursor.
+                let Some(mut entry) = saved.as_deref().cloned() else {
+                    let mut seed =
+                        navigate(entries, moli_page_types::NavigationHistoryMutation::Push)?;
+                    super::session_history::capture_root_for_navigation(history, &mut seed);
+                    return Some(seed);
+                };
+                let index = entries.iter().find(|e| e.history_index == current)?.index + 1;
+                let target_index = current + 1;
+                entries.retain(|e| e.history_index <= current);
+                entry.history_index = target_index;
+                entry.index = index;
+                history.push(
+                    SessionHistoryContextId::ROOT,
+                    super::session_history::snapshot_entry_reference(&entry),
+                );
+                entries.push(entry);
+                let mut seed = moli_page_types::traversal_navigation_seed_candidate(
+                    entries,
+                    current,
+                    target_index,
+                )?
+                .seed;
+                seed.session_history.target_step = Some(history.current_step());
+                seed
+            }
+            BrowserHistoryOperation::Traverse { step: target, .. } => {
+                // Only browser placeholders lack a renderer step. Never
+                // reinterpret a retired step as a new occupant of its index.
+                let step = match target {
+                    Some(step) => *step,
+                    None => history.step_at(self.update.position.index())?,
+                };
                 let target = history
                     .entries_at(step)?
                     .remove(&SessionHistoryContextId::ROOT)?;

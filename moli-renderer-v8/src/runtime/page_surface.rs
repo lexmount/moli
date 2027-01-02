@@ -31,8 +31,10 @@ use std::{
 use tokio::sync::oneshot;
 
 mod auxiliary_document_response;
-pub(crate) use auxiliary_document_response::AuxiliaryDocumentResponseReceiver;
 pub use auxiliary_document_response::RendererAuxiliaryDocumentResponse;
+pub(crate) use auxiliary_document_response::{
+    AuxiliaryDocument, AuxiliaryDocumentResponseReceiver,
+};
 mod element_click;
 pub use element_click::{
     RendererElementClickError, RendererElementClickTarget, RendererPreparedPointerClick,
@@ -330,8 +332,11 @@ pub struct RendererPendingSameDocumentNavigation {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RendererPendingTopLevelHistoryTraversal {
-    pub delta: i64,
+pub enum RendererPendingTopLevelHistoryTraversal {
+    /// History.go() and its back/forward shortcuts are relative to the cursor.
+    Offset(i64),
+    /// The Navigation API selected a specific joint step before handoff.
+    Step(moli_session_history::SessionHistoryStepId),
 }
 
 /// A same-Document navigation captured together with the exact Document that

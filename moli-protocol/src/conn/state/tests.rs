@@ -1230,8 +1230,8 @@ fn navigation_history_seed_entry_preserves_pending_update() {
         user_typed_url: "https://example.test/seed".to_owned(),
         title: "seed".to_owned(),
         transition_type: "typed".to_owned(),
-        shared_root: None,
-        document_sequence_number: None,
+        step: None,
+        document_id: moli_session_history::NavigationHistoryDocumentId::allocate(),
         browsing_context_group: None,
     });
 
@@ -1243,12 +1243,11 @@ fn navigation_history_seed_entry_preserves_pending_update() {
             user_typed_url: "https://example.test/reloaded".to_owned(),
             title: "reloaded".to_owned(),
             transition_type: "typed".to_owned(),
-            shared_root: None,
-            document_sequence_number: None,
+            step: None,
+            document_id: moli_session_history::NavigationHistoryDocumentId::allocate(),
             browsing_context_group: None,
         },
-        Some(&url::Url::parse("https://example.test/reloaded").unwrap()),
-        false,
+        None,
     );
 
     let (current_index, entries) = history.snapshot();
@@ -1305,8 +1304,8 @@ fn navigation_history_prune_rejects_only_pending_existing_entry_traversal() {
         user_typed_url: "https://example.test/initial".to_owned(),
         title: "initial".to_owned(),
         transition_type: "typed".to_owned(),
-        shared_root: None,
-        document_sequence_number: None,
+        step: None,
+        document_id: moli_session_history::NavigationHistoryDocumentId::allocate(),
         browsing_context_group: None,
     });
     assert!(history.record_session_history_update(
@@ -1345,8 +1344,8 @@ fn navigation_history_traversal_reuses_same_document_entries() {
         user_typed_url: "https://example.test/page".to_owned(),
         title: "page".to_owned(),
         transition_type: "typed".to_owned(),
-        shared_root: None,
-        document_sequence_number: None,
+        step: None,
+        document_id: moli_session_history::NavigationHistoryDocumentId::allocate(),
         browsing_context_group: None,
     });
     assert!(history.record_session_history_update(
@@ -1358,7 +1357,7 @@ fn navigation_history_traversal_reuses_same_document_entries() {
     let (_, entries) = history.snapshot();
     let pushed_id = entries[1].id;
     assert_eq!(
-        entries[0].document_sequence_number, entries[1].document_sequence_number,
+        entries[0].document_id, entries[1].document_id,
         "pushState entries must retain the current document sequence"
     );
     assert_eq!(entries[1].user_typed_url, "https://example.test/page");

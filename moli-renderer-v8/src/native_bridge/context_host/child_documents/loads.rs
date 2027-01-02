@@ -13,6 +13,7 @@ use crate::{
     content_security_policy::{
         ContentSecurityPolicyViolationEventFields, send_content_security_policy_reports,
     },
+    document_response_decoder::DecodedDocument,
     document_runtime::{DocumentNavigationEmbeddingContext, DocumentPolicyContainer, DomHandle},
     document_script_scheduler::FrameDocumentClassicScriptSchedulerWork,
     frame_owner_model::{
@@ -27,8 +28,8 @@ use crate::{
     },
 };
 use moli_page_types::navigation::{
-    DocumentInput, DocumentSource, DownloadAction, NavigationAction, NavigationError,
-    NavigationOutcome, RetainReason, is_no_content_status,
+    DocumentSource, DownloadAction, GeneratedDocument, NavigationError, NavigationOutcome,
+    RetainReason, is_no_content_status,
 };
 
 pub(crate) struct AppliedChildDocumentLoadCompletion {
@@ -1641,30 +1642,33 @@ fn child_document_load_outcome_from_response(
     };
     // Keep the transport facts above even when the parser receives a generated Document.
     let redirected = head.was_redirected();
-    let (head, body_bytes, final_url, unreachable_url) = match outcome.prepare(&navigation_url) {
-        NavigationAction::Document(DocumentInput::Response) => {
+    let (document, content_type, policy_container, final_url, unreachable_url) = match outcome {
+        NavigationOutcome::Commit(_) => {
             let bytes = body
                 .try_bytes()
                 .map_err(|error| format!("failed to read child document response body: {error}"))?;
-            (head, bytes, navigation_url, None)
+            let policy = DocumentPolicyContainer::from_navigation_response_headers(
+                &head.headers,
+                &navigation_url,
+            );
+            let (document, content_type) =
+                decode_child_document(&bytes, &head, &navigation_url, encoding_context, &policy);
+            (document, content_type, policy, navigation_url, None)
         }
-        NavigationAction::Document(DocumentInput::Generated { response, error }) => {
+        NavigationOutcome::ErrorPage(error) => {
             if let Some(body) = download_body {
                 body.cancel();
             }
-            let (head, body) = response.into_body();
-            let bytes = body
-                .try_into_materialized_bytes()
-                .expect("generated documents are materialized");
-            let final_url = head.final_url.clone();
+            let generated = GeneratedDocument::error(&navigation_url, &error);
             (
-                head,
-                std::borrow::Cow::Owned(bytes),
-                final_url,
-                error.map(|_| navigation_url),
+                DecodedDocument::from_utf8(generated.markup),
+                Some(generated.mime.essence()),
+                DocumentPolicyContainer::from_navigation_response_headers(&[], &generated.url),
+                generated.url,
+                Some(navigation_url),
             )
         }
-        NavigationAction::Download(action)
+        NavigationOutcome::Download(action)
             if download_policy.allows_response(
                 &DocumentPolicyContainer::from_navigation_response_headers(
                     &head.headers,
@@ -1701,7 +1705,7 @@ fn child_document_load_outcome_from_response(
                 },
             )));
         }
-        NavigationAction::Retain(_) | NavigationAction::Download(_) => {
+        NavigationOutcome::Retain(_) | NavigationOutcome::Download(_) => {
             if let Some(body) = download_body {
                 body.cancel();
             }
@@ -1711,15 +1715,6 @@ fn child_document_load_outcome_from_response(
             });
         }
     };
-    let policy_container =
-        DocumentPolicyContainer::from_navigation_response_headers(&head.headers, &final_url);
-    let (document, content_type) = decode_child_document(
-        &body_bytes,
-        &head,
-        &final_url,
-        encoding_context,
-        &policy_container,
-    );
     Ok(ChildDocumentLoadOutcome::Loaded(Box::new(
         LoadedChildDocument {
             final_url,

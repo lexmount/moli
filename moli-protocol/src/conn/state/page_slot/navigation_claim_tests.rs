@@ -1,10 +1,15 @@
 use super::*;
+use moli_core::page::{RendererAgentAttachmentId, RendererMainDocumentCommit};
 use moli_fetch::FetchCancelHandle;
 
-#[test]
-fn native_commit_visibility_requires_the_admitted_fact_and_current_attachment() {
-    use moli_core::page::{RendererAgentAttachmentId, RendererMainDocumentCommit};
-    let mut slot = TargetPageSlot::default();
+fn register_native_commit(
+    slot: &mut TargetPageSlot,
+) -> (
+    DocumentNavigationToken,
+    RendererAgentAttachmentId,
+    std::sync::Arc<RendererMainDocumentCommit>,
+    moli_core::RendererDocumentLifecycleIdentity,
+) {
     let token = slot.start_document_navigation("target".into(), "loader".into());
     let page_id = moli_core::PageId::new_for_testing(1);
     let native_document = moli_core::RendererDocumentLifecycleIdentity {
@@ -33,6 +38,36 @@ fn native_commit_visibility_requires_the_admitted_fact_and_current_attachment() 
         browsing_context_group: None,
     });
     assert!(slot.register_renderer_document_commit(&token, attachment, fact.clone(), None, None));
+    (token, attachment, fact, native_document)
+}
+
+#[test]
+fn viewport_watch_does_not_replace_the_committed_loader_before_lifecycle_binding() {
+    let mut slot = TargetPageSlot::default();
+    let (token, attachment, fact, native_document) = register_native_commit(&mut slot);
+    assert_eq!(
+        slot.observe_prepared_renderer_document_commit(Some(attachment), &fact, native_document),
+        Some(true)
+    );
+    let page_id = native_document.frame.page_id;
+    // A desktop watch can report this very Document between commit and
+    // lifecycle binding. Only a different Document can supersede it here.
+    let next = moli_core::RendererDocumentLifecycleIdentity {
+        document: moli_core::page::RendererDocumentToken::new_for_testing(page_id, 4),
+        ..native_document
+    };
+    assert!(!slot.can_adopt_viewport_document(next));
+    assert!(slot.commit_pending_document_navigation_if_matches(&token));
+    assert!(!slot.has_pending_document_navigation());
+    assert!(!slot.can_adopt_viewport_document(native_document));
+    assert!(slot.can_adopt_viewport_document(next));
+    assert!(slot.accepts_document_body_completion_event(&token));
+}
+
+#[test]
+fn native_commit_visibility_requires_the_admitted_fact_and_current_attachment() {
+    let mut slot = TargetPageSlot::default();
+    let (token, attachment, fact, native_document) = register_native_commit(&mut slot);
     assert_eq!(slot.frame_tree_document_loader_id(), None);
     assert_eq!(
         slot.observe_prepared_renderer_document_commit(

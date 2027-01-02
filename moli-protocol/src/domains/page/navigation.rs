@@ -13,7 +13,10 @@ use crate::automation::{
 use chromiumoxide_cdp::cdp::browser_protocol::page::{
     NavigateParams, NavigateToHistoryEntryParams, ReloadParams,
 };
-use moli_core::page::{ChildFrameDocumentOpenedSnapshot, CompletedPageCommand, PendingPageCommand};
+use moli_core::page::{
+    ChildFrameDocumentOpenedSnapshot, CompletedPageCommand, PendingPageCommand,
+    RendererPendingTopLevelHistoryTraversal,
+};
 use moli_fetch::NET_ERR_ABORTED_ERROR_TEXT;
 use moli_url_policy::route_navigation_url;
 use serde_json::{Value, json};
@@ -1464,6 +1467,30 @@ fn build_cdp_traverse_history_command(
     }
 }
 
+enum HistoryTraversalTarget {
+    Entry(i32),
+    Offset(i64),
+    Step(moli_session_history::SessionHistoryStepId),
+}
+
+impl From<&DevToolsHistoryTraversalDestination> for HistoryTraversalTarget {
+    fn from(destination: &DevToolsHistoryTraversalDestination) -> Self {
+        match destination {
+            DevToolsHistoryTraversalDestination::Entry { entry_id, .. } => Self::Entry(*entry_id),
+            DevToolsHistoryTraversalDestination::Delta(delta) => Self::Offset(*delta),
+        }
+    }
+}
+
+impl From<RendererPendingTopLevelHistoryTraversal> for HistoryTraversalTarget {
+    fn from(traversal: RendererPendingTopLevelHistoryTraversal) -> Self {
+        match traversal {
+            RendererPendingTopLevelHistoryTraversal::Offset(delta) => Self::Offset(delta),
+            RendererPendingTopLevelHistoryTraversal::Step(step) => Self::Step(step),
+        }
+    }
+}
+
 enum ResolvedDevToolsHistoryTraversal {
     Noop,
     Entry {
@@ -1473,10 +1500,10 @@ enum ResolvedDevToolsHistoryTraversal {
     },
 }
 
-fn resolve_devtools_history_traversal_destination(
+fn resolve_history_traversal_destination(
     conn: &mut CdpConnection,
     owner: &CommandOwnerScope,
-    destination: &DevToolsHistoryTraversalDestination,
+    destination: HistoryTraversalTarget,
 ) -> Result<ResolvedDevToolsHistoryTraversal, DevToolsError> {
     let Some((current_index, entries)) =
         conn.target_session_owner_navigation_history_snapshot_for_owner(owner)
@@ -1486,45 +1513,26 @@ fn resolve_devtools_history_traversal_destination(
             "TargetNotLoaded",
         ));
     };
+    let missing_entry =
+        || DevToolsError::new(DevToolsErrorKind::NoSuchHistoryEntry, "NoSuchHistoryEntry");
     let target_index = match destination {
-        DevToolsHistoryTraversalDestination::Entry { entry_id, .. } => entries
-            .iter()
-            .position(|entry| entry.id == *entry_id)
-            .ok_or_else(|| {
-                DevToolsError::new(DevToolsErrorKind::NoSuchHistoryEntry, "NoSuchHistoryEntry")
-            })?,
-        DevToolsHistoryTraversalDestination::Delta(delta) => {
-            let target_index = current_index as i128 + i128::from(*delta);
-            if target_index < 0 || target_index >= entries.len() as i128 {
-                return Err(DevToolsError::new(
-                    DevToolsErrorKind::NoSuchHistoryEntry,
-                    "NoSuchHistoryEntry",
-                ));
-            }
-            usize::try_from(target_index).map_err(|_| {
-                DevToolsError::new(DevToolsErrorKind::NoSuchHistoryEntry, "NoSuchHistoryEntry")
-            })?
+        HistoryTraversalTarget::Entry(id) => entries.iter().position(|entry| entry.id == id),
+        HistoryTraversalTarget::Offset(delta) => isize::try_from(delta)
+            .ok()
+            .and_then(|delta| current_index.checked_add_signed(delta)),
+        HistoryTraversalTarget::Step(step) => {
+            entries.iter().position(|entry| entry.step == Some(step))
         }
-    };
+    }
+    .ok_or_else(missing_entry)?;
+    let current_entry = entries.get(current_index).ok_or_else(missing_entry)?;
+    let target_entry = entries.get(target_index).ok_or_else(missing_entry)?;
     if target_index == current_index {
         return Ok(ResolvedDevToolsHistoryTraversal::Noop);
     }
-    let current_entry = entries.get(current_index).ok_or_else(|| {
-        DevToolsError::new(DevToolsErrorKind::NoSuchHistoryEntry, "NoSuchHistoryEntry")
-    })?;
-    let target_entry = entries.get(target_index).ok_or_else(|| {
-        DevToolsError::new(DevToolsErrorKind::NoSuchHistoryEntry, "NoSuchHistoryEntry")
-    })?;
-    let same_document_delta = (current_entry.document_sequence_number.is_some()
-        && current_entry.document_sequence_number == target_entry.document_sequence_number)
+    let same_document_delta = (current_entry.document_id == target_entry.document_id)
         .then(|| {
-            let current_index = i64::try_from(current_index).map_err(|_| {
-                DevToolsError::new(DevToolsErrorKind::NoSuchHistoryEntry, "NoSuchHistoryEntry")
-            })?;
-            let target_index = i64::try_from(target_index).map_err(|_| {
-                DevToolsError::new(DevToolsErrorKind::NoSuchHistoryEntry, "NoSuchHistoryEntry")
-            })?;
-            Ok::<_, DevToolsError>(target_index - current_index)
+            i64::try_from(target_index as i128 - current_index as i128).map_err(|_| missing_entry())
         })
         .transpose()?;
     Ok(ResolvedDevToolsHistoryTraversal::Entry {
@@ -1628,14 +1636,10 @@ fn start_history_traversal_url_fallback(
 pub(super) fn renderer_history_traversal_has_destination(
     conn: &mut CdpConnection,
     owner: &CommandOwnerScope,
-    delta: i64,
+    traversal: RendererPendingTopLevelHistoryTraversal,
 ) -> bool {
     matches!(
-        resolve_devtools_history_traversal_destination(
-            conn,
-            owner,
-            &DevToolsHistoryTraversalDestination::Delta(delta),
-        ),
+        resolve_history_traversal_destination(conn, owner, traversal.into()),
         Ok(ResolvedDevToolsHistoryTraversal::Entry { .. })
     )
 }
@@ -1643,26 +1647,25 @@ pub(super) fn renderer_history_traversal_has_destination(
 pub(super) fn start_session_owner_history_traversal_from_renderer(
     conn: &mut CdpConnection,
     owner: &CommandOwnerScope,
-    delta: i64,
+    traversal: RendererPendingTopLevelHistoryTraversal,
 ) -> PageCommandTaskStep {
     let reloaded_after_crash_session_ids = reloaded_after_crash_session_ids(conn, owner);
-    let destination = DevToolsHistoryTraversalDestination::Delta(delta);
-    let (entry_id, url) =
-        match resolve_devtools_history_traversal_destination(conn, owner, &destination) {
-            Ok(ResolvedDevToolsHistoryTraversal::Entry { entry_id, url, .. }) => (entry_id, url),
-            Ok(ResolvedDevToolsHistoryTraversal::Noop) => {
-                return PageCommandTaskStep::Complete(CommandOutputPlan::success());
-            }
-            Err(error) => {
-                tracing::debug!(
-                    session_id = owner.session_id(),
-                    delta,
-                    error = error.message.as_str(),
-                    "ignoring renderer history traversal without a browser-side destination"
-                );
-                return PageCommandTaskStep::Complete(CommandOutputPlan::success());
-            }
-        };
+    let (entry_id, url) = match resolve_history_traversal_destination(conn, owner, traversal.into())
+    {
+        Ok(ResolvedDevToolsHistoryTraversal::Entry { entry_id, url, .. }) => (entry_id, url),
+        Ok(ResolvedDevToolsHistoryTraversal::Noop) => {
+            return PageCommandTaskStep::Complete(CommandOutputPlan::success());
+        }
+        Err(error) => {
+            tracing::debug!(
+                session_id = owner.session_id(),
+                ?traversal,
+                error = error.message.as_str(),
+                "ignoring renderer history traversal without a browser-side destination"
+            );
+            return PageCommandTaskStep::Complete(CommandOutputPlan::success());
+        }
+    };
     start_resolved_history_traversal_command(
         conn,
         None,
@@ -1734,10 +1737,10 @@ fn start_devtools_traverse_history_command(
     command: &DevToolsTraverseHistoryCommand,
     options: DevToolsNavigationStartOptions,
 ) -> PageCommandTaskStep {
-    let (entry_id, url, same_document_delta) = match resolve_devtools_history_traversal_destination(
+    let (entry_id, url, same_document_delta) = match resolve_history_traversal_destination(
         conn,
         &options.owner,
-        &command.destination,
+        (&command.destination).into(),
     ) {
         Ok(ResolvedDevToolsHistoryTraversal::Noop) => {
             return PageCommandTaskStep::Complete(CommandOutputPlan::from_devtools_result(

@@ -17,8 +17,8 @@ mod session_history;
 mod web_mcp;
 
 pub use session_history::{
-    BrowserHistoryOperation, BrowserHistoryUpdate, DocumentSequence, SessionHistoryCommit,
-    SessionHistorySeed, SessionHistoryUpdate,
+    BrowserHistoryOperation, BrowserHistoryUpdate, CommittedHistoryEntry, DocumentSequence,
+    SessionHistoryCommit, SessionHistorySeed, SessionHistoryUpdate,
 };
 pub use web_mcp::{
     RendererWebMcpAnnotations, RendererWebMcpCommand, RendererWebMcpError, RendererWebMcpEvent,

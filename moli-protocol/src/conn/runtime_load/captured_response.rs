@@ -6,7 +6,8 @@ use super::*;
 /// this value ends protocol state access; preparation owns all of its waits.
 pub(crate) struct PreparedCapturedNavigationResponse {
     engine: NavigationEngine,
-    action: PreparedAction,
+    outcome: NavigationOutcome,
+    reservation: Option<RendererDocumentPreparationTarget>,
     load_inputs: TargetNavigationLoadInputs,
     requested_url: Url,
     request_method: String,
@@ -59,7 +60,8 @@ impl PreparedCapturedNavigationResponse {
         }
         .execute(
             &mut self.engine,
-            self.action,
+            self.outcome,
+            self.reservation,
             head,
             NavigationBody::Captured {
                 body,
@@ -225,15 +227,14 @@ impl CdpConnection {
         let engine = self.navigation_engine_handle_for_load_inputs(&load_inputs);
         let mut resource = resource;
         let (head, body) = resource.fetch_result.response_mut();
-        let action = NavigationPlan::captured(head, body.len()).map_document(|input| {
-            (
-                self.reserve_renderer_page_for_owner(owner, &load_inputs, &engine),
-                input,
-            )
-        });
+        let outcome = NavigationPlan::captured(head, body.len());
+        let reservation = outcome
+            .commits_document()
+            .then(|| self.reserve_renderer_page_for_owner(owner, &load_inputs, &engine));
         PreparedCapturedNavigationResponse {
             engine,
-            action,
+            outcome,
+            reservation,
             load_inputs,
             requested_url,
             request_method,

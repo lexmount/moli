@@ -226,8 +226,8 @@ impl PageTargetHost {
                 user_typed_url: initial_url.clone(),
                 title: String::new(),
                 transition_type: "auto_toplevel".to_owned(),
-                shared_root: None,
-                document_sequence_number: None,
+                step: None,
+                document_id: moli_session_history::NavigationHistoryDocumentId::allocate(),
                 browsing_context_group: None,
             };
             self.navigation_history.seed_entry(entry);
@@ -348,14 +348,14 @@ impl PageTargetHost {
         &mut self,
         page_snapshot: (String, String),
     ) {
-        self.record_loaded_page_navigation_history_with_group(page_snapshot, None, false);
+        self.record_loaded_page_navigation_history_with_group(page_snapshot, None, None);
     }
 
     pub(crate) fn record_loaded_page_navigation_history_with_group(
         &mut self,
         page_snapshot: (String, String),
         group: Option<moli_core::page::RendererBrowsingContextGroup>,
-        redirected: bool,
+        committed: Option<&moli_page_types::CommittedHistoryEntry>,
     ) {
         let mut entry = self
             .navigation_history
@@ -364,11 +364,8 @@ impl PageTargetHost {
         if !self.navigation_history.is_pending_reload() {
             self.document.clear_display_title();
         }
-        self.navigation_history.record_loaded_entry(
-            entry,
-            self.document.fragment_source_url(),
-            redirected,
-        );
+        self.navigation_history
+            .record_loaded_entry(entry, committed);
     }
 
     pub(crate) fn record_session_history_update(
@@ -376,7 +373,7 @@ impl PageTargetHost {
         page_snapshot: Option<(String, String)>,
         url: &url::Url,
         mut title: String,
-        history_update: moli_core::page::SessionHistoryUpdateKind,
+        history: &moli_page_types::SessionHistoryUpdate,
     ) {
         self.navigation_history
             .reconcile_page_snapshot(page_snapshot, self.document.title());
@@ -384,15 +381,17 @@ impl PageTargetHost {
             title = committed_title.to_owned();
         }
         let changes_document_url = matches!(
-            history_update,
+            history.update,
             moli_core::page::SessionHistoryUpdateKind::Push
                 | moli_core::page::SessionHistoryUpdateKind::Replace
                 | moli_core::page::SessionHistoryUpdateKind::Traverse { .. }
         );
-        if self.navigation_history.record_session_history_update(
+        if self.navigation_history.apply_session_history_update(
             url.to_string(),
             title,
-            history_update,
+            history.update.clone(),
+            history.context,
+            Some(history.step),
         ) && changes_document_url
         {
             self.document.record_same_document_url(url);

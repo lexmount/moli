@@ -20,6 +20,7 @@ moli-file-api = { path = "../../moli-file-api" }
 moli-parkable-image = { path = "../../multi-media/moli-parkable-image" }
 moli-session-history = { path = "../../moli-session-history" }
 moli-history = { path = "../../moli-history" }
+moli-url = { path = "../../moli-url" }
 moli-web-mime = { path = "../../moli-web-mime" }
 http-auth = { version = "0.1.10", default-features = false }
 regex = "1.12.3"

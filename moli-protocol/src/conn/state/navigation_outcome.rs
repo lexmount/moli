@@ -223,14 +223,18 @@ pub struct LoadedNavigation<PageValue = Page> {
     pub initial_runtime_realms: Vec<RendererRuntimeRealmInfo>,
     pub renderer_output_predecessor: Option<moli_core::RendererOutputFence>,
     pub(crate) main_document_commit: Option<Arc<RendererMainDocumentCommit>>,
-    pub(crate) document_progress_transfer: CompletedDocumentProgressTransfer,
-    pub(crate) network_error_page: Option<NetworkErrorPageNavigation>,
+    /// A committed error page has a failed request, with no response body
+    /// or successful transfer of its own.
+    pub(crate) document_progress:
+        Result<CompletedDocumentProgressTransfer, NetworkErrorPageNavigation>,
 }
 
 impl LoadedNavigation {
     #[cfg(test)]
     pub(crate) fn response_body(&self) -> String {
-        self.document_progress_transfer
+        self.document_progress
+            .as_ref()
+            .expect("loaded response")
             .body()
             .materialize_lossy_string()
             .expect("test navigation body should be readable")
@@ -240,7 +244,9 @@ impl LoadedNavigation {
     pub(crate) fn completed_body_network_events(
         &self,
     ) -> &crate::domains::network::CompletedMainDocumentNetworkEvents {
-        self.document_progress_transfer
+        self.document_progress
+            .as_ref()
+            .expect("loaded response")
             .completed_body_network_events()
             .expect("navigation uses streaming body network events")
     }

@@ -42,45 +42,20 @@ pub(super) fn sync_child_navigation_entry_seed_from_owner<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
 ) {
-    sync_child_navigation_entry_seed_from_owner_with_document_url(
-        scope,
-        owner,
-        true,
-        moli_page_types::SessionHistoryCommit::Attach,
-    );
-}
-
-pub(super) fn sync_child_pending_navigation_entry_seed_from_owner<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    owner: v8::Local<'s, v8::Object>,
-    commit: moli_page_types::SessionHistoryCommit,
-) {
-    sync_child_navigation_entry_seed_from_owner_with_document_url(scope, owner, false, commit);
-}
-
-fn sync_child_navigation_entry_seed_from_owner_with_document_url<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    owner: v8::Local<'s, v8::Object>,
-    sync_document_url: bool,
-    commit: moli_page_types::SessionHistoryCommit,
-) {
     if runtime_window_is_global(scope, owner) {
         return;
     }
     let Some(handle) = child_browsing_context_handle_for_runtime_owner(scope, owner) else {
         return;
     };
-    let Some(mut entry_seed) = capture_navigation_entry_seed_for_holder(scope, owner) else {
+    let Some(entry_seed) = capture_navigation_entry_seed_for_holder(scope, owner) else {
         return;
     };
-    entry_seed.session_history.commit = commit;
     let Some(host_ptr) = context_host_ptr_for_navigation_seed_owner(scope, owner) else {
         return;
     };
     let host = unsafe { &mut *host_ptr };
-    if host.set_child_browsing_context_navigation_entry_seed(handle, entry_seed)
-        && sync_document_url
-    {
+    if host.set_child_browsing_context_navigation_entry_seed(handle, entry_seed) {
         host.sync_child_browsing_context_document_url(scope, handle);
     }
 }

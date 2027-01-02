@@ -5,7 +5,7 @@ use super::{
     PageScriptHost, child_documents::CompletedFrameOwnerResourceTiming,
 };
 use crate::{
-    context_bootstrap::HistoryDestination,
+    context_bootstrap::{HistoryDestination, LocationNavigationKind},
     document_runtime::{DocumentPolicyContainer, DocumentSandboxPolicy, DomHandle},
     frame_owner_model::{
         ChildFrameOwnerSnapshot, FrameDocumentTaskOwner, FrameId, FrameRealmId, FrameScriptJob,
@@ -57,7 +57,9 @@ pub(super) struct ChildBrowsingContextEntry {
     pending_live_navigation: Option<ChildBrowsingContextBootstrap>,
     pending_live_navigation_reflects_window_state: bool,
     live_bootstrap: ChildBrowsingContextBootstrap,
-    navigation_entry_seed: NavigationHistoryEntrySeed,
+    // Reload keeps the live entry list. Only a different provisional destination
+    // needs its own projection while the outgoing Document is still active.
+    pending_navigation_entry_seed: Option<NavigationHistoryEntrySeed>,
     committed_navigation_entry_seed: NavigationHistoryEntrySeed,
     cached_snapshot: Option<ChildBrowsingContextSnapshot>,
     document_policy_container: ChildDocumentPolicyContainer,
@@ -93,7 +95,7 @@ impl ChildPerformanceTimeOrigin {
 }
 
 pub(crate) struct ChildBrowsingContextNavigationSeedSnapshot {
-    pub(crate) navigation_entry_seed: NavigationHistoryEntrySeed,
+    pending_navigation_entry_seed: Option<NavigationHistoryEntrySeed>,
     pub(crate) committed_navigation_entry_seed: NavigationHistoryEntrySeed,
     pub(crate) pending_attribute_bootstrap_commit: bool,
     pub(crate) pending_live_navigation_reflects_window_state: bool,
@@ -374,41 +376,42 @@ impl ChildBrowsingContextEntry {
     ) {
         self.set_live_url_bootstrap(loaded.final_url.clone());
         self.clear_document_runtime_state();
-        // Unload handlers can refresh the outgoing entry after the loader has
-        // detached. The operation belongs to the navigation that won admission.
-        self.navigation_entry_seed
-            .session_history
-            .clone_from(&pending.session_history);
         self.apply_loaded_document_policy(
             &loaded.policy_container,
             sandbox,
             pending.document_credentialless,
             pending.credentialless_storage_nonce,
         );
-        self.commit_current_navigation_entry_seed(Some(loaded));
-    }
-
-    pub(super) fn commit_child_document_after_failed_async_start(
-        &mut self,
-        bootstrap: ChildBrowsingContextBootstrap,
-        snapshot: &ChildBrowsingContextSnapshot,
-        sandbox: DocumentSandboxPolicy,
-        credentialless: bool,
-        credentialless_storage_nonce: Option<moli_storage_key::OpaqueOriginNonce>,
-    ) {
-        self.set_live_bootstrap(bootstrap);
-        self.clear_pending_document_load();
-        self.clear_document_runtime_state();
-        self.set_document_credentialless_state(credentialless, credentialless_storage_nonce);
-        self.set_document_sandbox_policy(sandbox);
-        self.sync_document_policy_from_snapshot(snapshot);
-        self.commit_current_navigation_entry_seed(None);
+        // pagehide may have changed the current entry after the loader detached.
+        let seed = self.commit_current_navigation_entry_seed(Some(&pending.session_history));
+        HistoryDestination::new(
+            &loaded.final_url,
+            loaded.unreachable_url.as_ref(),
+            loaded.redirected,
+        )
+        .apply_to(seed);
+        // Only entries in the final document group share the new policy.
+        if let Some(policy) = &loaded.policy_container.referrer_policy
+            && let Some(current) = child_navigation_current_entry(seed)
+        {
+            let document = current.document_id.clone();
+            for entry in seed
+                .entries
+                .iter_mut()
+                .chain(seed.activation.iter_mut().map(|a| &mut a.entry))
+            {
+                if entry.document_id == document {
+                    entry.referrer_policy = Some(policy.clone());
+                }
+            }
+        }
     }
 
     pub(super) fn commit_new_child_document(
         &mut self,
         bootstrap: ChildBrowsingContextBootstrap,
         snapshot: Option<&ChildBrowsingContextSnapshot>,
+        operation: Option<&moli_page_types::SessionHistorySeed>,
         sandbox: DocumentSandboxPolicy,
         credentialless: bool,
         credentialless_storage_nonce: Option<moli_storage_key::OpaqueOriginNonce>,
@@ -421,7 +424,7 @@ impl ChildBrowsingContextEntry {
         if let Some(snapshot) = snapshot {
             self.sync_document_policy_from_snapshot(snapshot);
         }
-        self.commit_current_navigation_entry_seed(None);
+        self.commit_current_navigation_entry_seed(operation);
     }
 
     pub(super) fn cached_snapshot(&self) -> Option<ChildBrowsingContextSnapshot> {
@@ -525,77 +528,81 @@ impl ChildBrowsingContextEntry {
         }
     }
 
+    fn navigation_seed(&self) -> &NavigationHistoryEntrySeed {
+        self.pending_navigation_entry_seed
+            .as_ref()
+            .unwrap_or(&self.committed_navigation_entry_seed)
+    }
+
+    fn provisional_navigation_seed(&mut self) -> &mut NavigationHistoryEntrySeed {
+        self.pending_navigation_entry_seed
+            .get_or_insert_with(|| self.committed_navigation_entry_seed.clone())
+    }
+
     pub(super) fn navigation_entry_seed(&self) -> NavigationHistoryEntrySeed {
-        self.navigation_entry_seed.clone()
+        self.navigation_seed().clone()
     }
 
     pub(super) fn session_history_seed(&self) -> &moli_page_types::SessionHistorySeed {
-        &self.navigation_entry_seed.session_history
+        &self.navigation_seed().session_history
     }
 
     pub(super) fn committed_navigation_entry_seed(&self) -> NavigationHistoryEntrySeed {
         self.committed_navigation_entry_seed.clone()
     }
 
-    fn commit_current_navigation_entry_seed(&mut self, loaded: Option<&LoadedChildDocument>) {
-        let seed = &mut self.navigation_entry_seed;
+    fn commit_current_navigation_entry_seed(
+        &mut self,
+        operation: Option<&moli_page_types::SessionHistorySeed>,
+    ) -> &mut NavigationHistoryEntrySeed {
+        if let Some(pending) = self.pending_navigation_entry_seed.take() {
+            // A pushState during the load or pagehide can move the cursor.
+            // Push and replace are relative to it. Traversal selected a key.
+            let live = &mut self.committed_navigation_entry_seed;
+            let moved = pending
+                .activation
+                .as_ref()
+                .and_then(|a| a.from.as_ref())
+                .zip(child_navigation_current_entry(live))
+                .is_some_and(|(from, current)| {
+                    from.document_id == current.document_id
+                        && from.history_index != current.history_index
+                });
+            if moved
+                && matches!(
+                    pending.session_history.commit,
+                    SessionHistoryCommit::Push | SessionHistoryCommit::Replace
+                )
+                && let Some(url) =
+                    child_navigation_current_url(&pending).and_then(|url| Url::parse(url).ok())
+            {
+                if pending.session_history.commit == SessionHistoryCommit::Push {
+                    apply_child_navigation_to_seed(live, &url);
+                } else {
+                    replace_child_navigation_in_seed(live, &url);
+                }
+            } else {
+                *live = pending;
+            }
+        }
+        let seed = &mut self.committed_navigation_entry_seed;
+        if let Some(operation) = operation {
+            seed.session_history.clone_from(operation);
+        }
         if matches!(seed.session_history.commit, SessionHistoryCommit::Reload(_)) {
             seed.activation =
                 child_navigation_current_entry(seed).map(NavigationActivationSeed::reload);
         }
-        if let Some(loaded) = loaded {
-            HistoryDestination::new(
-                &loaded.final_url,
-                loaded.unreachable_url.as_ref(),
-                loaded.redirected,
-            )
-            .apply_to(seed);
-            // Only entries in the final document group share the new policy.
-            self.apply_loaded_referrer_policy_to_current_document(
-                loaded.policy_container.referrer_policy.clone(),
-            );
-        }
-        self.committed_navigation_entry_seed = self.navigation_entry_seed.clone();
+        seed
     }
 
     pub(super) fn restore_navigation_entry_seed_from_committed(&mut self) {
-        self.navigation_entry_seed = self.committed_navigation_entry_seed.clone();
-    }
-
-    pub(super) fn apply_loaded_referrer_policy_to_current_document(
-        &mut self,
-        policy: Option<String>,
-    ) {
-        let Some(policy) = policy else {
-            return;
-        };
-        let current_index = self.navigation_entry_seed.current_index;
-        let current_document_id = self
-            .navigation_entry_seed
-            .entries
-            .iter()
-            .find(|snapshot| snapshot.history_index == current_index)
-            .map(|snapshot| snapshot.document_id.clone());
-        for snapshot in &mut self.navigation_entry_seed.entries {
-            if current_document_id
-                .as_ref()
-                .is_some_and(|document_id| &snapshot.document_id == document_id)
-            {
-                snapshot.referrer_policy = Some(policy.clone());
-            }
-        }
-        if let Some(activation) = self.navigation_entry_seed.activation.as_mut()
-            && current_document_id
-                .as_ref()
-                .is_some_and(|document_id| &activation.entry.document_id == document_id)
-        {
-            activation.entry.referrer_policy = Some(policy);
-        }
+        self.pending_navigation_entry_seed = None;
     }
 
     pub(super) fn navigation_seed_snapshot(&self) -> ChildBrowsingContextNavigationSeedSnapshot {
         ChildBrowsingContextNavigationSeedSnapshot {
-            navigation_entry_seed: self.navigation_entry_seed.clone(),
+            pending_navigation_entry_seed: self.pending_navigation_entry_seed.clone(),
             committed_navigation_entry_seed: self.committed_navigation_entry_seed.clone(),
             pending_attribute_bootstrap_commit: self.pending_attribute_bootstrap_commit,
             pending_live_navigation_reflects_window_state: self
@@ -607,7 +614,7 @@ impl ChildBrowsingContextEntry {
         &mut self,
         snapshot: ChildBrowsingContextNavigationSeedSnapshot,
     ) {
-        self.navigation_entry_seed = snapshot.navigation_entry_seed;
+        self.pending_navigation_entry_seed = snapshot.pending_navigation_entry_seed;
         self.committed_navigation_entry_seed = snapshot.committed_navigation_entry_seed;
         self.pending_attribute_bootstrap_commit = snapshot.pending_attribute_bootstrap_commit;
         self.pending_live_navigation_reflects_window_state =
@@ -616,76 +623,87 @@ impl ChildBrowsingContextEntry {
 
     pub(super) fn set_navigation_entry_seed(
         &mut self,
-        entry_seed: NavigationHistoryEntrySeed,
+        mut entry_seed: NavigationHistoryEntrySeed,
     ) -> bool {
-        let committed_current_document_id =
-            child_navigation_current_document_id(&self.committed_navigation_entry_seed);
-        let next_current_document_id = child_navigation_current_document_id(&entry_seed);
-        let same_document_update = committed_current_document_id.is_none()
-            || committed_current_document_id == next_current_document_id
-            || self.pending_attribute_bootstrap_commit;
-        let pending = &self.navigation_entry_seed.session_history;
-        let pending_traversal = pending.admitted_entry.is_some()
-            && committed_current_document_id
-                != child_navigation_current_document_id(&self.navigation_entry_seed);
-        let pending_reload = matches!(pending.commit, SessionHistoryCommit::Reload(_))
-            && self.has_pending_window_state();
-        let updates_outgoing_document = same_document_update
-            && entry_seed.session_history.commit == SessionHistoryCommit::Attach;
-        if updates_outgoing_document && pending_reload {
-            // Reload replaces the current slot. A pushState while the response
-            // is pending can move that slot and truncate the forward list.
-            self.navigation_entry_seed
-                .entries
-                .clone_from(&entry_seed.entries);
-            self.navigation_entry_seed.current_index = entry_seed.current_index;
-        } else if updates_outgoing_document && pending_traversal {
-            // A traversal has already selected a particular destination key.
+        let current = child_navigation_current_document_id(&self.committed_navigation_entry_seed);
+        if current.is_some()
+            && current != child_navigation_current_document_id(&entry_seed)
+            && !self.pending_attribute_bootstrap_commit
+        {
+            self.pending_navigation_entry_seed = Some(entry_seed);
+            return false;
+        }
+        let attach = entry_seed.session_history.commit == SessionHistoryCommit::Attach;
+        if attach
+            && current == child_navigation_current_document_id(&entry_seed)
+            && self
+                .pending_navigation_entry_seed
+                .as_ref()
+                .is_some_and(|seed| current != child_navigation_current_document_id(seed))
+        {
+            // pagehide can edit the departing slot even for a synchronous srcdoc
+            // navigation. Preserve the destination and update only the old slot.
             if let Some(updated) = child_navigation_current_entry(&entry_seed) {
                 self.update_retained_entry(|entry| {
-                    if entry.key == updated.key && entry.document_id == updated.document_id {
+                    if entry.document_id == updated.document_id
+                        && entry.history_index == updated.history_index
+                    {
                         *entry = updated.clone();
                     }
                 });
             }
         } else {
-            self.navigation_entry_seed = entry_seed.clone();
-        }
-        if same_document_update {
-            self.committed_navigation_entry_seed = entry_seed;
             self.pending_attribute_bootstrap_commit = false;
-            self.pending_live_navigation_reflects_window_state = false;
+            self.pending_navigation_entry_seed = None;
+            // Before the queued load starts there is no loader to hold its operation.
+            // Once started it commits against whichever entry is current then.
+            let commit = self.committed_navigation_entry_seed.session_history.commit;
+            if attach
+                && self.has_pending_live_navigation()
+                && matches!(commit, SessionHistoryCommit::Reload(_))
+            {
+                entry_seed.session_history.commit = commit;
+            }
         }
-        same_document_update
+        self.committed_navigation_entry_seed = entry_seed;
+        self.pending_live_navigation_reflects_window_state = false;
+        true
     }
 
     pub(super) fn replace_navigation_entry_seed(&mut self, entry_seed: NavigationHistoryEntrySeed) {
-        self.navigation_entry_seed = entry_seed;
+        self.pending_navigation_entry_seed = Some(entry_seed);
     }
 
     pub(super) fn apply_navigation_to_entry_seed(&mut self, url: &Url) {
-        apply_child_navigation_to_seed(&mut self.navigation_entry_seed, url);
+        apply_child_navigation_to_seed(self.provisional_navigation_seed(), url);
     }
 
     pub(super) fn replace_navigation_in_entry_seed(&mut self, url: &Url) {
-        replace_child_navigation_in_seed(&mut self.navigation_entry_seed, url);
+        replace_child_navigation_in_seed(self.provisional_navigation_seed(), url);
     }
 
     pub(super) fn apply_javascript_url_navigation_to_entry_seed(&mut self) {
-        apply_child_javascript_url_navigation_to_seed(&mut self.navigation_entry_seed);
+        apply_child_javascript_url_navigation_to_seed(self.provisional_navigation_seed());
     }
 
     pub(super) fn apply_queued_navigation_to_entry_seed(
         &mut self,
         url: &Url,
-        replace_current: bool,
+        kind: LocationNavigationKind,
     ) {
+        // Superseding a pending load must not append to its provisional entry.
+        self.restore_navigation_entry_seed_from_committed();
         if url.scheme() == "javascript" {
             self.apply_javascript_url_navigation_to_entry_seed();
-        } else if replace_current {
-            self.replace_navigation_in_entry_seed(url);
-        } else {
-            self.apply_navigation_to_entry_seed(url);
+            return;
+        }
+        match kind {
+            LocationNavigationKind::Assign => self.apply_navigation_to_entry_seed(url),
+            LocationNavigationKind::Replace => self.replace_navigation_in_entry_seed(url),
+            LocationNavigationKind::Reload => {
+                self.committed_navigation_entry_seed.session_history.commit =
+                    SessionHistoryCommit::Reload(moli_page_types::DocumentSequence::Preserve);
+            }
         }
     }
 
@@ -694,65 +712,64 @@ impl ChildBrowsingContextEntry {
     }
 
     pub(super) fn clear_navigation_activation(&mut self) {
-        self.navigation_entry_seed.activation = None;
+        self.provisional_navigation_seed().activation = None;
     }
 
     pub(super) fn navigation_seed_is_initial_about_blank_commit(&self) -> bool {
-        self.navigation_entry_seed.current_index == 0
-            && self.navigation_entry_seed.entries.len() == 1
-            && Url::parse(&self.navigation_entry_seed.entries[0].url)
-                .is_ok_and(|url| moli_url::is_about_blank(&url))
+        let seed = self.navigation_seed();
+        seed.current_index == 0
+            && seed.entries.len() == 1
+            && Url::parse(&seed.entries[0].url).is_ok_and(|url| moli_url::is_about_blank(&url))
     }
 
     pub(super) fn navigation_seed_is_initial_attribute_target(&self, url: &Url) -> bool {
-        self.navigation_entry_seed.current_index == 1
-            && self.navigation_entry_seed.entries.len() == 2
-            && self.navigation_entry_seed.entries[0].url == "about:blank"
-            && self.navigation_entry_seed.entries[1].url == url.as_str()
+        let seed = self.navigation_seed();
+        seed.current_index == 1
+            && seed.entries.len() == 2
+            && seed.entries[0].url == "about:blank"
+            && seed.entries[1].url == url.as_str()
     }
 
     pub(super) fn apply_initial_attribute_target_navigation_entry(&mut self, url: &Url) {
-        self.navigation_entry_seed
-            .entries
-            .push(NavigationHistorySerializedEntry {
-                url: url.as_str().to_owned(),
-                inherited_origin: None,
-                history_state: None,
-                navigation_state: None,
-                scroll_restoration: Default::default(),
-                scroll_offset: None,
-                referrer_policy: None,
-                document_id: NavigationHistoryDocumentId::allocate(),
-                history_index: 1,
-                index: 0,
-                id: NavigationHistoryEntryId::allocate(),
-                key: NavigationHistoryEntryKey::allocate(),
-            });
-        self.navigation_entry_seed.current_index = 1;
+        let seed = self.provisional_navigation_seed();
+        seed.entries.push(NavigationHistorySerializedEntry {
+            url: url.as_str().to_owned(),
+            inherited_origin: None,
+            history_state: None,
+            navigation_state: None,
+            scroll_restoration: Default::default(),
+            scroll_offset: None,
+            referrer_policy: None,
+            document_id: NavigationHistoryDocumentId::allocate(),
+            history_index: 1,
+            index: 0,
+            id: NavigationHistoryEntryId::allocate(),
+            key: NavigationHistoryEntryKey::allocate(),
+        });
+        seed.current_index = 1;
         self.mark_initial_attribute_target_navigation_activation();
     }
 
     pub(super) fn mark_initial_attribute_target_navigation_activation(&mut self) {
-        self.navigation_entry_seed.activation = self
-            .navigation_entry_seed
-            .entries
-            .get(1)
-            .cloned()
-            .map(|activation_entry| NavigationActivationSeed {
-                entry: activation_entry,
-                from: None,
-                navigation_type: Some("replace".to_owned()),
-            });
+        let seed = self.provisional_navigation_seed();
+        seed.activation =
+            seed.entries
+                .get(1)
+                .cloned()
+                .map(|activation_entry| NavigationActivationSeed {
+                    entry: activation_entry,
+                    from: None,
+                    navigation_type: Some("replace".to_owned()),
+                });
     }
 
     pub(super) fn pending_navigation_position(&self) -> Option<(u32, u32)> {
         if !self.has_pending_window_state() {
             return None;
         }
-        let current_navigation_index =
-            child_navigation_current_entry(&self.navigation_entry_seed)?.index;
-        let visible_len = self
-            .navigation_entry_seed
+        let seed = self.navigation_seed();
+        let current_navigation_index = child_navigation_current_entry(seed)?.index;
+        let visible_len = seed
             .entries
             .iter()
             .map(|snapshot| snapshot.index)
@@ -769,10 +786,10 @@ impl ChildBrowsingContextEntry {
         let has_uncommitted_navigation = reflects_pending_window_state
             || (!self.pending_attribute_bootstrap_commit
                 && !has_pending_window_state
-                && child_navigation_current_url(&self.navigation_entry_seed)
+                && child_navigation_current_url(self.navigation_seed())
                     != child_navigation_current_url(&self.committed_navigation_entry_seed));
         let entry_seed = if has_uncommitted_navigation {
-            self.navigation_entry_seed.clone()
+            self.navigation_entry_seed()
         } else {
             self.committed_navigation_entry_seed.clone()
         };
@@ -796,10 +813,14 @@ impl ChildBrowsingContextEntry {
     }
 
     fn update_retained_entry(&mut self, update: impl Fn(&mut NavigationHistorySerializedEntry)) {
-        for entry in &mut self.navigation_entry_seed.entries {
+        let seed = self
+            .pending_navigation_entry_seed
+            .as_mut()
+            .unwrap_or(&mut self.committed_navigation_entry_seed);
+        for entry in &mut seed.entries {
             update(entry);
         }
-        if let Some(activation) = &mut self.navigation_entry_seed.activation {
+        if let Some(activation) = &mut seed.activation {
             update(&mut activation.entry);
             if let Some(from) = &mut activation.from {
                 update(from);
@@ -813,7 +834,7 @@ impl ChildBrowsingContextEntry {
             return;
         };
         // The first Window projection converts internal entry ids to UUIDs.
-        // Match the outgoing document's slot in both copies of this history.
+        // Match the outgoing document's slot by document and index.
         let document = current.document_id.clone();
         let index = current.history_index;
         self.update_retained_entry(|entry| {
@@ -908,7 +929,7 @@ impl ChildBrowsingContextEntry {
 
     pub(super) fn has_pending_navigation_or_document_load(&self) -> bool {
         let waits_initial = self.attribute_navigation_waits_for_initial_about_blank();
-        let current_url = child_navigation_current_url(&self.navigation_entry_seed);
+        let current_url = child_navigation_current_url(self.navigation_seed());
         let committed_url = child_navigation_current_url(&self.committed_navigation_entry_seed);
         let pending_attribute_navigation = self.pending_attribute_bootstrap_commit
             && (waits_initial || current_url != committed_url);
@@ -939,7 +960,7 @@ impl ChildBrowsingContextEntry {
     pub(super) fn has_uncommitted_navigation_seed(&self) -> bool {
         self.has_pending_live_navigation()
             || self.pending_attribute_bootstrap_commit
-            || child_navigation_current_url(&self.navigation_entry_seed)
+            || child_navigation_current_url(self.navigation_seed())
                 != child_navigation_current_url(&self.committed_navigation_entry_seed)
     }
 

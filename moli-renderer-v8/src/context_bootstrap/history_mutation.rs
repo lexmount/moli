@@ -21,8 +21,7 @@ use super::navigation_result::{
 };
 use super::navigation_serialize::sync_child_navigation_entry_seed_from_owner;
 use super::navigation_window::{
-    runtime_window_is_global, runtime_window_uses_top_level_history_model,
-    window_location_for_holder, window_navigation_for_holder,
+    runtime_window_is_global, window_location_for_holder, window_navigation_for_holder,
 };
 use super::*;
 use crate::structured_clone::{deserialize_history_state, serialize_history_state};
@@ -120,47 +119,47 @@ fn mutate_history_object<'s>(
     };
     let current_href =
         location_href_slot(scope, location).unwrap_or_else(|| "about:blank".to_owned());
-    let current_url = match history_same_origin_reference_url(scope, owner, &current_href) {
-        Ok(url) => url,
-        Err(_) => {
+    let Ok(current_url) = url::Url::parse(&current_href) else {
+        throw_history_security_error(
+            scope,
+            "Failed to execute 'pushState' or 'replaceState' on 'History': The current URL is invalid.",
+        );
+        return;
+    };
+    // The inherited base resolves references, but only the active Document's
+    // own URL determines which history rewrites are allowed.
+    let url = if let Some(target) = parsed.url.as_deref().filter(|url| !url.is_empty()) {
+        let local = initial_empty
+            || moli_url::is_about_blank(&current_url)
+            || moli_url::is_about_srcdoc(&current_url);
+        let base = if local {
+            super::navigation_window::navigation_document_base_url(scope, owner, &current_href)
+        } else {
+            None
+        };
+        let Ok(url) = base.as_ref().unwrap_or(&current_url).join(target) else {
             throw_history_security_error(
                 scope,
-                "Failed to execute 'pushState' or 'replaceState' on 'History': The current URL is invalid.",
+                "Failed to execute 'pushState' or 'replaceState' on 'History': The provided URL is invalid.",
+            );
+            return;
+        };
+        let can_rewrite = if local {
+            moli_url::equal_ignoring_fragment(&current_url, &url)
+        } else {
+            moli_url::same_origin(&url, &current_url)
+        };
+        if !can_rewrite {
+            throw_history_security_error(
+                scope,
+                "Failed to execute 'pushState' or 'replaceState' on 'History': The provided URL cannot replace the current document URL.",
             );
             return;
         }
-    };
-    // A popup inherits its opener's base URL for resolving relative references.
-    // Rewriting history is checked against the popup's own document URL.
-    let inherited_base = if initial_empty {
-        super::navigation_window::navigation_document_base_url(scope, owner, &current_href)
+        url
     } else {
-        None
+        current_url
     };
-    let resolve_base_href = inherited_base.as_ref().unwrap_or(&current_url).as_str();
-    let url = match parsed.url {
-        Some(target) if !target.is_empty() => resolve_history_state_url(resolve_base_href, &target),
-        _ => Some(current_url.clone()),
-    };
-    let Some(url) = url else {
-        throw_history_security_error(
-            scope,
-            "Failed to execute 'pushState' or 'replaceState' on 'History': The provided URL is invalid.",
-        );
-        return;
-    };
-    let can_rewrite = if initial_empty || moli_url::is_about_blank(&current_url) {
-        moli_url::equal_ignoring_fragment(&current_url, &url)
-    } else {
-        moli_url::same_origin(&url, &current_url)
-    };
-    if !can_rewrite {
-        throw_history_security_error(
-            scope,
-            "Failed to execute 'pushState' or 'replaceState' on 'History': A history state object with URL of a different origin cannot be created in a document with origin.",
-        );
-        return;
-    }
 
     // Web IDL conversion, serialization and URL validation must create errors in
     // the binding's realm. Only the Window's commit/dispatch machinery runs in
@@ -325,13 +324,6 @@ fn mutate_history_object<'s>(
     }
 }
 
-fn resolve_history_state_url(base_href: &str, target: &str) -> Option<url::Url> {
-    if let Ok(absolute) = url::Url::parse(target) {
-        return Some(absolute);
-    }
-    url::Url::parse(base_href).ok()?.join(target).ok()
-}
-
 fn parse_history_mutation_args<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
@@ -355,20 +347,6 @@ fn parse_history_mutation_args<'s>(
             })
         }
     }
-}
-
-fn history_same_origin_reference_url<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    owner: v8::Local<'s, v8::Object>,
-    current_href: &str,
-) -> Result<url::Url, url::ParseError> {
-    if matches!(current_href, "about:blank" | "about:srcdoc")
-        && !runtime_window_uses_top_level_history_model(scope, owner)
-        && let Some(host_ptr) = context_host_ptr_from_global_bridge(scope)
-    {
-        return Ok(unsafe { &mut *host_ptr }.document_url().clone());
-    }
-    url::Url::parse(current_href)
 }
 
 fn throw_history_security_error(scope: &mut v8::PinScope<'_, '_>, message: &str) {

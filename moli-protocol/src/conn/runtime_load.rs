@@ -22,7 +22,7 @@ use moli_fetch::{
     Request, ResponseHead, StreamingRawResponse, url_pattern_matches,
 };
 use moli_page_types::navigation::{
-    DocumentInput, DownloadAction, NavigationAction, NavigationError, NavigationOutcome,
+    DocumentSource, DownloadAction, GeneratedDocument, NavigationError, NavigationOutcome,
     NavigationPlan,
 };
 use serde_json::Value;
@@ -46,7 +46,7 @@ mod document_preparation;
 pub(crate) use captured_response::{
     PreparedCapturedNavigationResponse, PreparedNavigationLoadError,
 };
-use document_preparation::{NavigationBody, NavigationPreparation, PreparedAction};
+use document_preparation::{NavigationBody, NavigationPreparation};
 
 const CAPTURED_RAW_REPLAY_CHUNK_SIZE: usize = 64 * 1024;
 
@@ -83,14 +83,6 @@ fn document_replacement_for_navigation(
 
 const ABOUT_BLANK_DOCUMENT_HTML: &str = "<!doctype html><html><head></head><body></body></html>";
 
-fn captured_document_parts(response: RawResponse) -> (ResponseHead, CapturedBody) {
-    let (head, body) = response.into_body();
-    let bytes = body
-        .try_into_materialized_bytes()
-        .expect("generated documents are materialized");
-    (head, CapturedBody::from_bytes(bytes))
-}
-
 #[allow(clippy::too_many_arguments)]
 async fn prepare_network_error_page_navigation_with_engine_async(
     engine: &mut NavigationEngine,
@@ -103,13 +95,8 @@ async fn prepare_network_error_page_navigation_with_engine_async(
     reply_boundary: RendererReplyBoundary,
 ) -> Result<NavigationLoadOutcome> {
     let error = NavigationError::Network(error_text);
-    let response = moli_page_types::navigation::error_document(&unreachable_url, &error);
-    let document = document_preparation::DocumentResponse::error_page(
-        unreachable_url.clone(),
-        error,
-        response,
-        None,
-    );
+    let document =
+        document_preparation::DocumentResponse::error_page(unreachable_url.clone(), error, None);
     NavigationPreparation {
         load_inputs,
         requested_url: unreachable_url,
@@ -383,7 +370,7 @@ pub struct ResponseCommitReady {
     stable_page_target: Option<StablePageNavigationCommitTarget>,
     auxiliary_document_response: Option<(
         moli_core::page::RendererAuxiliaryDocumentResponse,
-        ResponseHead,
+        Option<ResponseHead>,
     )>,
     prepared_page: Option<PreparedDocumentPage>,
     body_capture: Option<ResponseCommitBodyCapture>,
@@ -622,6 +609,34 @@ impl ResponseCommitReady {
         diagnostics: RendererPageCreationDiagnostics,
         page_creation_artifacts: RendererPageCreationArtifacts,
     ) -> Result<LoadedNavigation<PageValue>> {
+        let document_progress = if let Some(page) = self.network_error_page.take() {
+            if let Some((producer, _)) = self.auxiliary_document_response.take() {
+                producer.complete_error_page(page.error.clone(), page.unreachable_url().clone());
+            }
+            Err(page)
+        } else {
+            Ok(self.finish_response_body().await?)
+        };
+        let diagnostics = loaded_page_creation_diagnostics_parts(diagnostics);
+        Ok(LoadedNavigation {
+            page,
+            pending_download,
+            page_creation_artifacts,
+            requested_url: self.requested_url.clone(),
+            final_url: self.final_url.clone(),
+            request_method: self.request_method.clone(),
+            request_headers: std::mem::take(&mut self.request_headers),
+            response_status: self.response_status,
+            response_headers: std::mem::take(&mut self.response_headers),
+            response_from_cache: self.response_from_cache,
+            initial_runtime_realms: diagnostics.initial_runtime_realms,
+            renderer_output_predecessor: diagnostics.renderer_output_predecessor,
+            main_document_commit: self.main_document_commit.take(),
+            document_progress,
+        })
+    }
+
+    async fn finish_response_body(&mut self) -> Result<CompletedDocumentProgressTransfer> {
         let body_capture = self
             .body_capture
             .take()
@@ -634,17 +649,16 @@ impl ResponseCommitReady {
             self.auxiliary_document_response
                 .take()
                 .map(|(producer, head)| {
-                    let unreachable = self
-                        .network_error_page
-                        .as_ref()
-                        .map(|error| error.unreachable_url().clone());
-                    (producer, head, unreachable)
+                    (
+                        producer,
+                        head.expect("a response body has an original head"),
+                    )
                 });
         let prepared_progress = match &body_network_progress_state {
             MainDocumentBodyNetworkProgress::Prepared(gate) => Some(gate.clone()),
             _ => None,
         };
-        let document_progress_transfer = if let Some(sink) = self.body_completion_sink.take() {
+        let transfer = if let Some(sink) = self.body_completion_sink.take() {
             let timing_started = self.timing_started;
             let timing_enabled = timing_started.is_some();
             let body_timing_url = self.requested_url.to_string();
@@ -703,24 +717,7 @@ impl ResponseCommitReady {
                 body_network_progress_state,
             )
         };
-        let diagnostics = loaded_page_creation_diagnostics_parts(diagnostics);
-        Ok(LoadedNavigation {
-            page,
-            pending_download,
-            page_creation_artifacts,
-            requested_url: self.requested_url.clone(),
-            final_url: self.final_url.clone(),
-            request_method: self.request_method.clone(),
-            request_headers: std::mem::take(&mut self.request_headers),
-            response_status: self.response_status,
-            response_headers: std::mem::take(&mut self.response_headers),
-            response_from_cache: self.response_from_cache,
-            initial_runtime_realms: diagnostics.initial_runtime_realms,
-            renderer_output_predecessor: diagnostics.renderer_output_predecessor,
-            main_document_commit: self.main_document_commit.take(),
-            document_progress_transfer,
-            network_error_page: self.network_error_page.take(),
-        })
+        Ok(transfer)
     }
 }
 
@@ -740,11 +737,10 @@ async fn complete_auxiliary_document_response(
     response: Option<(
         moli_core::page::RendererAuxiliaryDocumentResponse,
         ResponseHead,
-        Option<Url>,
     )>,
     body: Result<CapturedBody>,
 ) -> Result<CapturedBody> {
-    let Some((producer, head, unreachable_url)) = response else {
+    let Some((producer, head)) = response else {
         return body;
     };
     match body {
@@ -753,10 +749,7 @@ async fn complete_auxiliary_document_response(
                 .clone()
                 .process_in_worker(|body| body.materialize_bytes())
                 .await;
-            producer.complete_document(
-                bytes.map(|bytes| RawResponse::from_head_and_body(head, bytes)),
-                unreachable_url,
-            );
+            producer.complete(bytes.map(|bytes| RawResponse::from_head_and_body(head, bytes)));
             Ok(body)
         }
         Err(error) => {
@@ -1411,12 +1404,10 @@ async fn build_navigation_from_streaming_raw_response_with_engine_async(
         body_progress_source
             .body_network_progress_for_response_head(&head, network_observation_journal.clone())
     });
-    let action = plan
+    let outcome = plan
         .streaming(&mut response)
         .await
-        .context(HttpErrorBodyCheck)?
-        .prepare(&head.final_url)
-        .map_document(|input| (page_reservation, input));
+        .context(HttpErrorBodyCheck)?;
     NavigationPreparation {
         load_inputs,
         requested_url,
@@ -1428,7 +1419,8 @@ async fn build_navigation_from_streaming_raw_response_with_engine_async(
     }
     .execute(
         engine,
-        action,
+        outcome,
+        Some(page_reservation),
         head,
         NavigationBody::Streaming(Box::new(document_preparation::StreamingBody {
             response,
@@ -2658,12 +2650,11 @@ impl CdpConnection {
             initial_runtime_realms: diagnostics.initial_runtime_realms,
             renderer_output_predecessor: diagnostics.renderer_output_predecessor,
             main_document_commit,
-            document_progress_transfer: CompletedDocumentProgressTransfer::new_captured(
+            document_progress: Ok(CompletedDocumentProgressTransfer::new_captured(
                 captured_response_body.unwrap_or_else(|| CapturedBody::from_string(response_body)),
                 false,
                 network_progress,
-            ),
-            network_error_page: None,
+            )),
         })
     }
 
@@ -2920,12 +2911,11 @@ impl CdpConnection {
             initial_runtime_realms: diagnostics.initial_runtime_realms,
             renderer_output_predecessor: diagnostics.renderer_output_predecessor,
             main_document_commit,
-            document_progress_transfer: CompletedDocumentProgressTransfer::new_captured(
+            document_progress: Ok(CompletedDocumentProgressTransfer::new_captured(
                 captured_response_body,
                 false,
                 network_progress,
-            ),
-            network_error_page: None,
+            )),
         })
     }
 

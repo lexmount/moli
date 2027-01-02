@@ -212,12 +212,11 @@ impl PreparedRendererNavigation {
             .as_ref()
             == Some(action.page_owner())
         {
-            // The renderer delegates History deltas whose browser-owned
-            // destination it cannot resolve. A Noop must not replace the
-            // admission of an already accepted Location navigation.
-            if let Some(delta) = action.history_delta()
+            // A missing or pruned destination must leave an accepted
+            // Location navigation's admission intact.
+            if let Some(traversal) = action.history_traversal()
                 && !super::navigation::renderer_history_traversal_has_destination(
-                    conn, &owner, delta,
+                    conn, &owner, traversal,
                 )
             {
                 return None;
@@ -244,9 +243,7 @@ impl PreparedRendererNavigation {
         let step = match request {
             crate::conn::TopLevelNavigationRequest::History(traversal) => {
                 super::navigation::start_session_owner_history_traversal_from_renderer(
-                    conn,
-                    &owner,
-                    traversal.delta,
+                    conn, &owner, traversal,
                 )
             }
             crate::conn::TopLevelNavigationRequest::Location(navigation) => {

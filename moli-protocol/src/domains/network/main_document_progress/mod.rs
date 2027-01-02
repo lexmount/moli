@@ -342,14 +342,20 @@ pub(crate) fn materialize_loaded_navigation_progress(
         initial_runtime_realms,
         renderer_output_predecessor,
         main_document_commit,
-        document_progress_transfer,
-        mut network_error_page,
+        document_progress,
         ..
     } = navigation;
-    let main_document_body = document_progress_transfer.captured_body();
-    let progress_gate = match network_error_page.as_mut() {
-        Some(error_page) => network_error_page_progress_gate(conn, state, error_page),
-        None => document_progress_transfer.into_progress_gate(conn, state, &final_url),
+    let (main_document_body, progress_gate, network_error_page) = match document_progress {
+        Ok(transfer) => (
+            transfer.captured_body(),
+            transfer.into_progress_gate(conn, state, &final_url),
+            None,
+        ),
+        Err(mut error_page) => (
+            None,
+            network_error_page_progress_gate(conn, state, &mut error_page),
+            Some(error_page),
+        ),
     };
     MaterializedLoadedDocumentProgress {
         page: page.into(),

@@ -4,9 +4,6 @@
 
 use super::*;
 
-pub(super) type PreparedAction =
-    NavigationAction<(RendererDocumentPreparationTarget, DocumentInput)>;
-
 pub(super) struct NavigationPreparation<'a> {
     pub load_inputs: &'a TargetNavigationLoadInputs,
     pub requested_url: Url,
@@ -30,38 +27,65 @@ pub(super) enum NavigationBody {
     Captured { body: CapturedBody, synthetic: bool },
 }
 
+/// The renderer gets parser input. Only a real response owns a capture and
+/// network progress, including when a data image uses a generated wrapper.
 pub(super) struct DocumentResponse {
-    head: ResponseHead,
-    body: NavigationBody,
-    progress: MainDocumentBodyNetworkProgress,
+    final_url: Url,
+    redirected: bool,
+    redirect_count: usize,
+    status: u16,
+    headers: moli_fetch::DocumentHeaders,
+    from_cache: bool,
+    auxiliary_head: Option<ResponseHead>,
+    parser: ParserBody,
+    progress: Option<MainDocumentBodyNetworkProgress>,
     network_error_page: Option<NetworkErrorPageNavigation>,
-    // An image wrapper replaces only parser input, not the network resource.
-    image: Option<(ResponseHead, CapturedBody)>,
 }
 
 impl DocumentResponse {
     pub(super) fn error_page(
         unreachable_url: Url,
         error: NavigationError,
-        document: RawResponse,
-        original: Option<MainDocumentBodyNetworkProgress>,
+        original: Option<(ResponseHead, MainDocumentBodyNetworkProgress)>,
     ) -> Self {
+        let document = GeneratedDocument::error(&unreachable_url, &error);
         let mut page = NetworkErrorPageNavigation::new(error, unreachable_url);
-        if let Some(progress) = original {
+        let (status, headers, from_cache) = if let Some((head, progress)) = original {
             page = page.with_response_progress(progress);
-        }
-        let (head, body) = captured_document_parts(document);
-        let progress = MainDocumentBodyProgressSource::default()
-            .body_network_progress_for_response_head(&head, NetworkObservationJournal::default());
+            (
+                head.status,
+                moli_fetch::DocumentHeaders::new(
+                    head.headers,
+                    &head.network_metadata.document_mime,
+                ),
+                head.from_cache,
+            )
+        } else {
+            // The renderer uses zero when the request had no HTTP response.
+            (0, moli_fetch::DocumentHeaders::default(), false)
+        };
+        let parser_headers = document.parser_headers();
         Self {
-            head,
-            body: NavigationBody::Captured {
-                body,
-                synthetic: true,
+            final_url: document.url,
+            redirected: false,
+            redirect_count: 0,
+            status,
+            headers,
+            from_cache,
+            auxiliary_head: None,
+            parser: ParserBody {
+                capture: None,
+                resource_source: CommittedDocumentResourceSource::Synthetic,
+                body_completion_sink: None,
+                timing_started: None,
+                synthetic_body: true,
+                headers: parser_headers,
+                stream: moli_core::runtime::ExternalRawDocumentBodyStream::from_bytes(
+                    document.markup.into_bytes(),
+                ),
             },
-            progress,
+            progress: None,
             network_error_page: Some(page),
-            image: None,
         }
     }
 }
@@ -93,11 +117,11 @@ impl<'a> NavigationPreparation<'a> {
         body: CapturedBody,
         synthetic: bool,
     ) -> Result<NavigationLoadOutcome> {
-        let action = NavigationPlan::captured(&mut head, body.len())
-            .map_document(|input| (reservation, input));
+        let outcome = NavigationPlan::captured(&mut head, body.len());
         self.execute(
             engine,
-            action,
+            outcome,
+            Some(reservation),
             head,
             NavigationBody::Captured { body, synthetic },
             NetworkObservationJournal::default(),
@@ -109,15 +133,54 @@ impl<'a> NavigationPreparation<'a> {
     pub(super) async fn execute(
         self,
         engine: &mut NavigationEngine,
-        action: PreparedAction,
+        outcome: NavigationOutcome,
+        reservation: Option<RendererDocumentPreparationTarget>,
         head: ResponseHead,
         body: NavigationBody,
         journal: NetworkObservationJournal,
         started: Option<MainDocumentBodyNetworkProgress>,
     ) -> Result<NavigationLoadOutcome> {
-        let (reservation, input) = match action {
-            NavigationAction::Document(document) => document,
-            NavigationAction::Retain(_) => {
+        let progress = |head: &ResponseHead, journal| {
+            started.unwrap_or_else(|| {
+                self.body_progress_source
+                    .body_network_progress_for_response_head(head, journal)
+            })
+        };
+        let document = match outcome {
+            NavigationOutcome::Commit(source) => {
+                let progress = progress(&head, journal);
+                let auxiliary_head = self
+                    .load_inputs
+                    .auxiliary_document_response
+                    .as_ref()
+                    .map(|_| head.clone());
+                let redirected = head.was_redirected();
+                let headers = moli_fetch::DocumentHeaders::new(
+                    head.headers,
+                    &head.network_metadata.document_mime,
+                );
+                let image = (source == DocumentSource::Image)
+                    .then(|| GeneratedDocument::image(&head.final_url));
+                let parser = body.start(self.load_inputs, headers.clone(), image);
+                DocumentResponse {
+                    final_url: head.final_url,
+                    redirected,
+                    redirect_count: head.redirect_chain.len(),
+                    status: head.status,
+                    headers,
+                    from_cache: head.from_cache,
+                    auxiliary_head,
+                    parser,
+                    progress: Some(progress),
+                    network_error_page: None,
+                }
+            }
+            NavigationOutcome::ErrorPage(error) => {
+                let progress = progress(&head, journal);
+                drop(body);
+                DocumentResponse::error_page(head.final_url.clone(), error, Some((head, progress)))
+            }
+            NavigationOutcome::Retain(_) => {
                 let (final_url, network_events) = self.without_document(head, journal);
                 return Ok(NavigationLoadOutcome::NoContent(Box::new(
                     NoContentNavigation {
@@ -126,7 +189,7 @@ impl<'a> NavigationPreparation<'a> {
                     },
                 )));
             }
-            NavigationAction::Download(action) => {
+            NavigationOutcome::Download(action) => {
                 let (final_url, events) = self.without_document(head, journal);
                 let progress_transfer = match (action, body) {
                     (DownloadAction::Cancel, _) => {
@@ -149,34 +212,7 @@ impl<'a> NavigationPreparation<'a> {
                 }));
             }
         };
-        let progress = started.unwrap_or_else(|| {
-            self.body_progress_source
-                .body_network_progress_for_response_head(&head, journal)
-        });
-        let document = match input {
-            DocumentInput::Generated {
-                response,
-                error: Some(error),
-            } => {
-                drop(body);
-                DocumentResponse::error_page(head.final_url, error, *response, Some(progress))
-            }
-            input => {
-                let image = match input {
-                    DocumentInput::Response => None,
-                    DocumentInput::Generated { response, .. } => {
-                        Some(captured_document_parts(*response))
-                    }
-                };
-                DocumentResponse {
-                    head,
-                    body,
-                    progress,
-                    network_error_page: None,
-                    image,
-                }
-            }
-        };
+        let reservation = reservation.expect("document navigation reserves a renderer");
         self.prepare_document(engine, reservation, document)
             .await
             .map(NavigationLoadOutcome::response_commit_ready)
@@ -214,28 +250,26 @@ impl<'a> NavigationPreparation<'a> {
         document: DocumentResponse,
     ) -> Result<ResponseCommitReady> {
         let DocumentResponse {
-            head,
-            body,
+            final_url,
+            redirected,
+            redirect_count,
+            status,
+            headers: response_headers,
+            from_cache,
+            auxiliary_head,
+            parser,
             progress,
             network_error_page,
-            image,
         } = document;
         let load_inputs = self.load_inputs;
         let auxiliary_document_response = load_inputs
             .auxiliary_document_response
-            .as_ref()
-            .map(|producer| (producer.clone(), head.clone()));
+            .clone()
+            .map(|producer| (producer, auxiliary_head));
         if let Some(page) = network_error_page.as_ref() {
-            // Generated pages have no redirect chain of their own. The
-            // renderer uses the last failed URL as its visible address.
             self.requested_url = page.unreachable_url().clone();
-            self.body_progress_source = MainDocumentBodyProgressSource::default();
             self.reserved_service_worker_client = None;
         }
-        let redirected = head.was_redirected();
-        let response_headers =
-            moli_fetch::DocumentHeaders::new(head.headers, &head.network_metadata.document_mime);
-        let final_url = head.final_url;
         let main_document_commit = load_inputs
             .main_document_commit_for_final_url(&final_url, redirected, network_error_page.as_ref())
             .map(Arc::new);
@@ -247,15 +281,15 @@ impl<'a> NavigationPreparation<'a> {
             synthetic_body,
             headers,
             stream,
-        } = body.start(load_inputs, response_headers.clone(), image);
+        } = parser;
         let options = moli_core::runtime::DocumentPageLoadOptions {
             window_identity: load_inputs.window_identity.clone(),
             requested_url: self.requested_url.clone(),
             final_url: final_url.clone(),
             navigation_initiator_url: load_inputs.navigation_initiator_url.clone(),
             redirected,
-            redirect_count: head.redirect_chain.len(),
-            response_status: head.status,
+            redirect_count,
+            response_status: status,
             response_headers: headers,
             response_body: stream,
             document_start_scripts: load_inputs.document_start_scripts.clone(),
@@ -289,7 +323,9 @@ impl<'a> NavigationPreparation<'a> {
         let prepared_page = match prepared_page {
             Ok(page) => page,
             Err(error) => {
-                capture.abort();
+                if let Some(capture) = capture {
+                    capture.abort();
+                }
                 return Err(
                     error.context(format!("failed to prepare page `{}`", self.requested_url))
                 );
@@ -306,18 +342,18 @@ impl<'a> NavigationPreparation<'a> {
                 .map(|replacement| replacement.identity.clone()),
             auxiliary_document_response,
             prepared_page: Some(prepared_page),
-            body_capture: Some(capture),
+            body_capture: capture,
             body_completion_sink,
             body_progress_source: self.body_progress_source,
-            body_network_progress_state: Some(progress),
+            body_network_progress_state: progress,
             synthetic_body,
             requested_url: self.requested_url,
             final_url,
             request_method: self.request_method,
             request_headers: self.request_headers,
-            response_status: head.status,
+            response_status: status,
             response_headers,
-            response_from_cache: head.from_cache,
+            response_from_cache: from_cache,
             timing_started,
             main_document_commit,
             network_error_page,
@@ -326,7 +362,7 @@ impl<'a> NavigationPreparation<'a> {
 }
 
 struct ParserBody {
-    capture: ResponseCommitBodyCapture,
+    capture: Option<ResponseCommitBodyCapture>,
     resource_source: CommittedDocumentResourceSource,
     body_completion_sink: Option<BackgroundNavigationBodyCompletionSink>,
     timing_started: Option<std::time::Instant>,
@@ -340,7 +376,7 @@ impl NavigationBody {
         self,
         load_inputs: &TargetNavigationLoadInputs,
         headers: moli_fetch::DocumentHeaders,
-        image: Option<(ResponseHead, CapturedBody)>,
+        image: Option<GeneratedDocument>,
     ) -> ParserBody {
         let (completion_tx, completion_rx) = oneshot::channel();
         let (body_tx, stream) =
@@ -360,12 +396,21 @@ impl NavigationBody {
                     completion_tx,
                     streaming_body.clone(),
                 );
+                let (headers, stream) = match image {
+                    Some(image) => (
+                        image.parser_headers(),
+                        moli_core::runtime::ExternalRawDocumentBodyStream::from_bytes(
+                            image.markup.into_bytes(),
+                        ),
+                    ),
+                    None => (headers, stream),
+                };
                 ParserBody {
-                    capture: ResponseCommitBodyCapture {
+                    capture: Some(ResponseCommitBodyCapture {
                         task,
                         captured_body: None,
                         streaming_body: Some(streaming_body),
-                    },
+                    }),
                     resource_source: transfer.resource_source,
                     body_completion_sink: transfer.body_completion_sink,
                     timing_started: transfer.timing_started,
@@ -376,16 +421,19 @@ impl NavigationBody {
             }
             Self::Captured { body, synthetic } => {
                 let (headers, parser_body) = match image {
-                    Some((image, bytes)) => (image.headers.into(), bytes),
+                    Some(image) => (
+                        image.parser_headers(),
+                        CapturedBody::from_bytes(image.markup.into_bytes()),
+                    ),
                     None => (headers, body.clone()),
                 };
                 let task = spawn_captured_body_replay(parser_body, body_tx, completion_tx);
                 ParserBody {
-                    capture: ResponseCommitBodyCapture {
+                    capture: Some(ResponseCommitBodyCapture {
                         task,
                         captured_body: Some(body),
                         streaming_body: None,
-                    },
+                    }),
                     resource_source: CommittedDocumentResourceSource::Synthetic,
                     body_completion_sink: None,
                     timing_started: None,

@@ -1195,7 +1195,7 @@ async fn top_history_back_routes_to_child_joint_history_entry() {
             r#"
 (() => {
   const frame = document.querySelector('iframe');
-  frame.contentWindow.history.pushState({ child: true }, '', '#child');
+  frame.contentWindow.history.pushState({ child: true }, '', 'about:srcdoc#child');
   return [
     location.href,
     history.length,
@@ -1209,7 +1209,7 @@ async fn top_history_back_routes_to_child_joint_history_entry() {
 
     assert_eq!(
         setup,
-        "https://joint-child-back.test/page.html|2|2|https://joint-child-back.test/page.html#child"
+        "https://joint-child-back.test/page.html|2|2|about:srcdoc#child"
     );
     let _ = vm
         .run_one_oldest_ready_page_task_executor_turn(&loader)
@@ -1274,7 +1274,7 @@ async fn top_history_back_ignores_removed_child_joint_history_entry() {
             r#"
 (() => {
   const frame = document.querySelector('iframe');
-  frame.contentWindow.history.pushState({ child: true }, '', '#child');
+  frame.contentWindow.history.pushState({ child: true }, '', 'about:srcdoc#child');
   return [
     location.href,
     navigation.entries().length,
@@ -1290,7 +1290,7 @@ async fn top_history_back_ignores_removed_child_joint_history_entry() {
 
     assert_eq!(
         setup,
-        "https://removed-child-joint-back.test/page.html|1|0|2|2|https://removed-child-joint-back.test/page.html#child"
+        "https://removed-child-joint-back.test/page.html|1|0|2|2|about:srcdoc#child"
     );
 
     vm.eval("document.querySelector('iframe').remove(); history.back(); 'queued'")
@@ -1397,7 +1397,7 @@ async fn detached_child_navigation_error_exposes_committed_entry_during_dispatch
 (() => {
   globalThis.__lmDetachedChildNavigateErrorLog = [];
   const child = document.querySelector('iframe').contentWindow;
-  child.history.pushState({ child: true }, "", "#one");
+  child.history.pushState({ child: true }, "", "about:srcdoc#one");
   return [
     child.navigation.entries().length,
     child.navigation.currentEntry.index,
@@ -1407,10 +1407,7 @@ async fn detached_child_navigation_error_exposes_committed_entry_during_dispatch
 "##,
         )
         .expect("child initial same-document navigation should evaluate");
-    assert_eq!(
-        initial,
-        "2|1|https://child-detach-navigation-error.test/page.html#one"
-    );
+    assert_eq!(initial, "2|1|about:srcdoc#one");
 
     let setup = vm
         .eval(
@@ -1921,7 +1918,7 @@ async fn child_meta_refresh_uses_exact_attribute_identity() {
         vm.eval(
             r##"
 const frame = document.createElement('iframe');
-frame.srcdoc = '<!doctype html><meta http-equiv="refresh" content="1;url=#done"><body>child';
+frame.srcdoc = '<!doctype html><meta http-equiv="refresh" content="1;url=about:srcdoc#done"><body>child';
 const root = document.documentElement || document.appendChild(document.createElement('html'));
 root.append(frame);
 "##,
@@ -2401,7 +2398,7 @@ async fn child_sandbox_blocks_meta_refresh_when_it_is_created() {
 (() => {
   const frame = document.createElement('iframe');
   frame.setAttribute('sandbox', 'allow-same-origin');
-  frame.srcdoc = '<meta http-equiv="refresh" content="0;url=#blocked"><p>source</p>';
+  frame.srcdoc = '<meta http-equiv="refresh" content="0;url=about:srcdoc#blocked"><p>source</p>';
   (document.body || document.documentElement || document).appendChild(frame);
   return 'ready';
 })()
@@ -2431,7 +2428,7 @@ async fn child_meta_refresh_remains_scheduled_when_sandbox_is_added_later() {
         r#"
 (() => {
   const frame = document.createElement('iframe');
-  frame.srcdoc = '<meta http-equiv="refresh" content="0;url=#allowed"><p>source</p>';
+  frame.srcdoc = '<meta http-equiv="refresh" content="0;url=about:srcdoc#allowed"><p>source</p>';
   (document.body || document.documentElement || document).appendChild(frame);
   return 'ready';
 })()
@@ -2450,7 +2447,7 @@ async fn child_meta_refresh_remains_scheduled_when_sandbox_is_added_later() {
     assert_eq!(
         vm.eval("document.querySelector('iframe').contentWindow.location.href")
             .expect("child URL should remain observable"),
-        "https://child-meta-refresh.test/#allowed",
+        "about:srcdoc#allowed",
         "the sandbox policy is checked when the refresh is created, not again when it becomes due"
     );
 }
@@ -3282,6 +3279,184 @@ fn initial_empty_iframe_reload_preserves_pending_attribute_navigation_result_sha
 }
 
 #[test]
+fn local_iframe_src_keeps_the_departing_window_until_commit() {
+    let mut vm = new_storage_test_vm("https://child-pagehide.test/");
+    vm.exec(
+        r#"
+        const frame = document.createElement('iframe');
+        frame.src = 'about:blank?A';
+        (document.body || document.documentElement || document).appendChild(frame);
+        "#,
+        None,
+    )
+    .unwrap();
+    vm.drain_pending_child_frame_work_for_test();
+    vm.exec(
+        r#"
+        const child = frame.contentWindow;
+        child.addEventListener('pagehide', () => {
+            globalThis.departing = child.location.href;
+            child.history.replaceState(43, '');
+        });
+        frame.src = 'about:blank?B';
+        "#,
+        None,
+    )
+    .unwrap();
+    vm.drain_pending_child_frame_work_for_test();
+    assert_eq!(
+        vm.eval("[departing, frame.contentWindow.location.href, frame.contentWindow.history.state === null].join('|')").unwrap(),
+        "about:blank?A|about:blank?B|true"
+    );
+}
+
+#[test]
+fn iframe_src_push_commits_after_the_entry_pushed_by_pagehide() {
+    for navigate in [
+        "frame.removeAttribute('srcdoc');",
+        "child.location.assign('about:blank?B');",
+    ] {
+        let mut vm = new_storage_test_vm("https://child-pagehide.test/");
+        vm.exec(
+            r#"
+        const frame = document.createElement('iframe');
+        frame.srcdoc = '<p>A</p>';
+        (document.body || document.documentElement || document).appendChild(frame);
+        "#,
+            None,
+        )
+        .unwrap();
+        vm.drain_pending_child_frame_work_for_test();
+        vm.exec(
+            r#"
+        const child = frame.contentWindow;
+        child.addEventListener('pagehide', () => {
+            child.history.pushState(43, '');
+            globalThis.editedKey = child.navigation.currentEntry.key;
+        });
+        frame.src = 'about:blank?B';
+        "#,
+            None,
+        )
+        .unwrap();
+        vm.drain_pending_child_frame_work_for_test();
+        assert_eq!(
+        vm.eval("[frame.src, frame.contentWindow.location.href, globalThis.editedKey === undefined].join('|')").unwrap(),
+        "about:blank?B|about:srcdoc|true"
+    );
+        vm.exec(navigate, None).unwrap();
+        vm.drain_pending_child_frame_work_for_test();
+        assert_eq!(
+            vm.eval(
+                r#"[
+                frame.contentWindow.location.href,
+                frame.contentWindow.history.state === null,
+                frame.contentWindow.history.length,
+                frame.contentWindow.navigation.entries().length,
+                frame.contentWindow.navigation.entries()[1].key === editedKey,
+                frame.contentWindow.navigation.currentEntry.index
+            ].join('|')"#,
+            )
+            .unwrap(),
+            "about:blank?B|true|3|3|true|2",
+            "{navigate}"
+        );
+    }
+}
+
+#[test]
+fn srcdoc_navigation_preserves_its_destination_when_pagehide_replaces_state() {
+    let mut vm = new_storage_test_vm("https://child-pagehide.test/");
+    vm.exec(
+        r#"
+        const frame = document.createElement('iframe');
+        frame.srcdoc = '<p>A</p>';
+        (document.body || document.documentElement || document).appendChild(frame);
+        "#,
+        None,
+    )
+    .unwrap();
+    vm.drain_pending_child_frame_work_for_test();
+    vm.exec(
+        r#"
+        const child = frame.contentWindow;
+        child.addEventListener('pagehide', () => {
+            child.history.replaceState(43, '');
+            const { id, key } = child.navigation.currentEntry;
+            globalThis.departing = { id, key, url: child.location.href };
+        });
+        frame.srcdoc = '<p>B</p>';
+        "#,
+        None,
+    )
+    .unwrap();
+    vm.drain_pending_child_frame_work_for_test();
+    assert_eq!(
+        vm.eval(
+            r#"[
+                frame.contentDocument.body.textContent,
+                frame.contentWindow.location.href,
+                frame.contentWindow.history.state === null,
+                departing.url,
+                frame.contentWindow.navigation.entries().length,
+                frame.contentWindow.navigation.currentEntry.id !== departing.id,
+                frame.contentWindow.navigation.currentEntry.key !== departing.key
+            ].join('|')"#,
+        )
+        .unwrap(),
+        "B|about:srcdoc|true|about:srcdoc|1|true|true"
+    );
+}
+
+#[test]
+fn queued_iframe_reload_commits_the_live_entry_after_same_turn_history_changes() {
+    let mut vm = new_storage_test_vm("https://child-reload.test/");
+    vm.exec(
+        r#"
+        const frame = document.createElement('iframe');
+        frame.srcdoc = '<p>initial</p>';
+        (document.body || document.documentElement || document).appendChild(frame);
+        "#,
+        None,
+    )
+    .unwrap();
+    vm.drain_pending_child_frame_work_for_test();
+    vm.exec("frame.removeAttribute('srcdoc');", None).unwrap();
+    vm.drain_pending_child_frame_work_for_test();
+    assert_eq!(
+        vm.eval(
+            r#"
+            const child = frame.contentWindow;
+            const outgoing = child.navigation.activation;
+            child.addEventListener('pagehide', () => {
+                child.history.replaceState(43, '');
+                globalThis.departingId = child.navigation.currentEntry.id;
+            });
+            child.location.reload();
+            child.history.replaceState(42, '');
+            const replacement = child.navigation.currentEntry.key;
+            child.navigation.activation === outgoing
+            "#,
+        )
+        .unwrap(),
+        "true"
+    );
+    vm.drain_pending_child_frame_work_for_test();
+    assert_eq!(
+        vm.eval(
+            r#"[
+                frame.contentWindow.history.state,
+                frame.contentWindow.navigation.activation.navigationType,
+                frame.contentWindow.navigation.currentEntry.key === replacement,
+                frame.contentWindow.navigation.activation.entry.id === departingId
+            ].join('|')"#,
+        )
+        .unwrap(),
+        "43|reload|true|true"
+    );
+}
+
+#[test]
 fn non_initial_about_blank_iframe_remains_reloadable() {
     let mut vm = new_storage_test_vm("https://non-initial-blank-reload.test/page.html");
 
@@ -3299,7 +3474,7 @@ globalThis.__nonInitialBlankReloadFrame = frame;
 
     vm.exec(
         r#"
-__nonInitialBlankReloadFrame.src = 'about:blank';
+__nonInitialBlankReloadFrame.removeAttribute('srcdoc');
 "#,
         None,
     )

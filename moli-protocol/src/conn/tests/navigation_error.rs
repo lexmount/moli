@@ -1006,9 +1006,13 @@ async fn offline_navigation_loaders_preserve_typed_error_causes_through_context(
     assert_eq!(document.requested_url, navigation.requested_url);
     assert_eq!(document.request_method, *method);
     assert_eq!(document.request_headers, *headers);
+    assert_eq!(document.response_status, 0);
+    assert!(document.response_headers.fields.is_empty());
+    assert!(document.response_headers.mime.is_none());
     let failure = document
-        .network_error_page
-        .expect("offline failure must retain its Document error metadata");
+        .document_progress
+        .expect_err("offline failure must retain its Document error metadata");
+    assert!(failure.pending_response.is_none());
     assert_eq!(failure.unreachable_url(), &navigation.requested_url);
     assert_eq!(failure.error_text(), OFFLINE_ERROR_TEXT);
     let buffered_error = async {
@@ -1106,8 +1110,8 @@ async fn navigation_error_document_uses_typed_failure_request_after_context() {
     assert_eq!(loaded.request_method, "POST");
     assert_eq!(loaded.request_headers, request_headers.into());
     let error_page = loaded
-        .network_error_page
-        .expect("network error page metadata");
+        .document_progress
+        .expect_err("network error page metadata");
     assert_eq!(error_page.unreachable_url(), &unreachable_url);
     assert_eq!(error_page.error_text(), OFFLINE_ERROR_TEXT);
 }

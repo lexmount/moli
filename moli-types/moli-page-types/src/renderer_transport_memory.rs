@@ -9,6 +9,18 @@
 
 use super::*;
 
+impl CommittedHistoryEntry {
+    pub fn renderer_transport_charge_bytes(&self) -> usize {
+        self.forward.iter().fold(string_charge(self.document_id.as_str()), |charge, entry| {
+            let strings = [&*entry.url, entry.id.as_str(), entry.key.as_str(), entry.document_id.as_str(),
+                entry.inherited_origin.as_deref().unwrap_or_default(), entry.referrer_policy.as_deref().unwrap_or_default()];
+            strings.into_iter().map(string_charge)
+                .chain([&entry.navigation_state, &entry.history_state].into_iter().flatten().map(|value|value.bytes().len()))
+                .fold(charge.saturating_add(std::mem::size_of::<NavigationHistorySerializedEntry>()), usize::saturating_add)
+        })
+    }
+}
+
 impl ChildFrameDocumentNetworkSnapshot {
     #[doc(hidden)]
     pub fn renderer_transport_charge_bytes(&self) -> usize {

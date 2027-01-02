@@ -210,17 +210,6 @@ pub(super) fn navigation_entry_document_id<'s>(
     navigation_entry_stored_string(scope, entry, EntryStringField::Document)
 }
 
-pub(super) fn set_navigation_entry_document_id<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    entry: v8::Local<'s, v8::Object>,
-    document_id: &str,
-) {
-    if let Some(entry) = native::entry(scope, entry) {
-        entry.borrow_mut().document =
-            NavigationHistoryDocumentId::from_serialized(document_id.to_owned());
-    }
-}
-
 pub(super) fn copy_navigation_entry_document<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     from: v8::Local<'s, v8::Object>,

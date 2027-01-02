@@ -76,6 +76,7 @@ pub enum RendererOwnerAction {
         url: url::Url,
         commit: moli_page_types::SessionHistoryCommit,
         position: moli_session_history::SessionHistoryPosition,
+        entry: moli_page_types::CommittedHistoryEntry,
     },
     SessionHistoryUpdate {
         source_document: RendererDocumentLifecycleIdentity,

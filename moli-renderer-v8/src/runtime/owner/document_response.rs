@@ -116,6 +116,18 @@ impl RendererCreateStreamingRawPageRequest {
                 .map(RendererReservedServiceWorkerClient::release),
         };
         env.apply_main_document_commit_referrer();
+        if let Some(commit) = &env.main_document_commit
+            && let Some(update) = &commit.browser_history
+        {
+            crate::context_bootstrap::BrowserHistoryCommit::bind_entry(
+                update,
+                commit
+                    .unreachable_url
+                    .as_deref()
+                    .unwrap_or(final_url.as_str()),
+                &mut env.navigation_bootstrap_entry,
+            );
+        }
 
         let bootstrap_executor = local_executor.clone();
         PageVm::run_bootstrap_future_on_fresh_local_task(

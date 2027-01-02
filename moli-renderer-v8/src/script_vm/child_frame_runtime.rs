@@ -520,20 +520,14 @@ impl ScriptVm {
         let action = if let Some(history) = history
             && matches!(history.commit, SessionHistoryCommit::Traverse(_))
         {
-            // A Navigation API traversal carries an exact joint step. Resolve
-            // it against the live cursor only when the browser takes over.
-            let Some(delta) = history.target_step.and_then(|step| {
-                self._context_host
-                    .borrow_mut()
-                    .session_histories
-                    .get_mut(None)
-                    .delta_to(step)
-            }) else {
+            // The browser cursor can move before this action is admitted.
+            // Keep the step selected by the Navigation API through handoff.
+            let Some(step) = history.target_step else {
                 return Ok(false);
             };
-            RendererOwnerAction::TopLevelHistoryTraversal(RendererPendingTopLevelHistoryTraversal {
-                delta,
-            })
+            RendererOwnerAction::TopLevelHistoryTraversal(
+                RendererPendingTopLevelHistoryTraversal::Step(step),
+            )
         } else {
             let history_mutation = match history.map(|history| history.commit) {
                 Some(SessionHistoryCommit::Replace | SessionHistoryCommit::Reload(_)) => {

@@ -59,7 +59,7 @@ pub(super) fn build_history_entries_from_seed(
         .collect()
 }
 
-pub(super) fn history_entry_seed_for_reload<'s>(
+pub(crate) fn history_entry_seed_for_reload<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
 ) -> Option<NavigationHistoryEntrySeed> {

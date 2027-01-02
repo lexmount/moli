@@ -490,9 +490,7 @@ pub(super) fn publish<'s>(
     let root_key = history
         .entry(SessionHistoryContextId::ROOT)
         .map(|entry| entry.key.clone());
-    let root_entry_steps = root_key.as_ref().map_or_else(Vec::new, |key| {
-        history.steps_for_entry(SessionHistoryContextId::ROOT, key)
-    });
+    let step = history.current_step();
     let top = runtime_top_window_owner(scope, owner);
     let root_url = window_history_for_holder(scope, top)
         .and_then(|history| history_entries(scope, history))
@@ -510,6 +508,7 @@ pub(super) fn publish<'s>(
         position,
         update,
         root_url,
-        root_entry_steps,
+        step,
+        context: binding.context,
     });
 }

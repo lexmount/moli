@@ -811,19 +811,14 @@ impl DocumentRuntime {
             return false;
         }
         let runtime = unsafe { &mut *host_ptr };
-        let is_navigation_attribute =
-            runtime.frame_owner_navigation_attribute_matches(handle, name);
         if is_srcdoc {
             runtime.clear_child_browsing_context_cached_snapshot_for_navigation(handle);
         }
+        // The attribute selects a provisional destination. The live Window
+        // must still expose its own URL and entry during pagehide.
         runtime.refresh_child_browsing_context_and_queue_ready_work(scope, handle);
         if is_srcdoc {
             runtime.sync_existing_child_browsing_context_window_state(scope, handle);
-        } else if is_navigation_attribute
-            && (removed
-                || !runtime.child_browsing_context_attribute_bootstrap_requires_async_load(handle))
-        {
-            runtime.sync_existing_child_browsing_context_runtime_surface_from_seed(scope, handle);
         }
         true
     }

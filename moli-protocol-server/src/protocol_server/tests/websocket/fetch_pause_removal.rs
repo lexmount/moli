@@ -43,6 +43,37 @@ async fn detach_fetch_handler(socket: &mut CdpSocket, id: u64, session_id: &str)
     );
 }
 
+async fn enable_document_events(driver: &mut CdpSocket, session_id: &str) {
+    for (id, method) in [(9, "Network.enable"), (10, "Page.enable")] {
+        let enabled = send_cdp_command(driver, id, method, Some(session_id), json!({})).await;
+        assert_eq!(enabled.last().unwrap()["result"], json!({}));
+    }
+}
+
+async fn wait_for_document_response(
+    driver: &mut CdpSocket,
+    session_id: &str,
+    command_id: u64,
+    network_id: &serde_json::Value,
+) -> Vec<serde_json::Value> {
+    // The network can finish while the parser still has a chunk to consume.
+    // A detached target has no document load event.
+    let mut replied = false;
+    let mut loaded = false;
+    let mut finished = false;
+    let mut failed = false;
+    recv_until_match(driver, |message| {
+        replied |= message["id"] == command_id;
+        loaded |= message["method"] == "Page.loadEventFired" && message["sessionId"] == session_id;
+        if message["params"]["requestId"] == *network_id {
+            failed |= message["method"] == "Network.loadingFailed";
+            finished |= message["method"] == "Network.loadingFinished";
+        }
+        replied && (failed || (finished && loaded))
+    })
+    .await
+}
+
 #[derive(Clone, Copy)]
 enum PausedBody {
     Untouched,
@@ -83,15 +114,7 @@ async fn verify_response_pause_removal(body: PausedBody) {
     let (mut driver, _) = connect_async(&endpoint).await.unwrap();
     let context = cdp_create_browser_context(&mut driver, 1).await;
     let target = cdp_create_attached_target(&mut driver, 2, &context).await;
-    let enabled = send_cdp_command(
-        &mut driver,
-        4,
-        "Network.enable",
-        Some(&target.session_id),
-        json!({}),
-    )
-    .await;
-    assert_eq!(enabled.last().unwrap()["result"], json!({}));
+    enable_document_events(&mut driver, &target.session_id).await;
     let (mut interceptor, handler) = attach_fetch_handler(
         &endpoint,
         &target.target_id,
@@ -253,17 +276,7 @@ async fn verify_response_pause_removal(body: PausedBody) {
         }
     }
 
-    let mut replied = false;
-    let mut finished = false;
-    let observed = recv_until_match(&mut driver, |message| {
-        replied |= message["id"] == 6;
-        finished |= matches!(
-            message["method"].as_str(),
-            Some("Network.loadingFinished" | "Network.loadingFailed")
-        ) && message["params"]["requestId"] == *network_id;
-        replied && finished
-    })
-    .await;
+    let observed = wait_for_document_response(&mut driver, &target.session_id, 6, network_id).await;
     let reply = observed.iter().find(|message| message["id"] == 6).unwrap();
     assert_eq!(reply["sessionId"], target.session_id);
     let terminal: Vec<_> = observed
@@ -468,24 +481,7 @@ async fn verify_truncated_document_body(decision: TruncatedBodyDecision) {
     let (mut driver, _) = connect_async(&endpoint).await.unwrap();
     let context = cdp_create_browser_context(&mut driver, 1).await;
     let target = cdp_create_attached_target(&mut driver, 2, &context).await;
-    let enabled = send_cdp_command(
-        &mut driver,
-        3,
-        "Network.enable",
-        Some(&target.session_id),
-        json!({}),
-    )
-    .await;
-    assert_eq!(enabled.last().unwrap()["result"], json!({}));
-    let enabled = send_cdp_command(
-        &mut driver,
-        10,
-        "Page.enable",
-        Some(&target.session_id),
-        json!({}),
-    )
-    .await;
-    assert_eq!(enabled.last().unwrap()["result"], json!({}));
+    enable_document_events(&mut driver, &target.session_id).await;
     let (mut handler, session_id) = attach_fetch_handler(
         &endpoint,
         &target.target_id,
@@ -713,16 +709,7 @@ async fn verify_document_response_chain(decision: DocumentResponseDecision) {
     let (mut driver, _) = connect_async(&endpoint).await.unwrap();
     let context = cdp_create_browser_context(&mut driver, 1).await;
     let target = cdp_create_attached_target(&mut driver, 2, &context).await;
-    let enabled = send_cdp_command(
-        &mut driver,
-        3,
-        "Network.enable",
-        Some(&target.session_id),
-        json!({}),
-    )
-    .await;
-    assert_eq!(enabled.last().unwrap()["result"], json!({}));
-
+    enable_document_events(&mut driver, &target.session_id).await;
     let first_stage = if decision == DocumentResponseDecision::FulfillRequest {
         "Request"
     } else {
@@ -888,17 +875,8 @@ async fn verify_document_response_chain(decision: DocumentResponseDecision) {
         tail.notify_one();
     }
 
-    let mut replied = false;
-    let mut finished = false;
-    let mut messages = recv_until_match(&mut driver, |message| {
-        replied |= message["id"] == 4;
-        finished |= matches!(
-            message["method"].as_str(),
-            Some("Network.loadingFinished" | "Network.loadingFailed")
-        ) && message["params"]["requestId"] == *network_id;
-        replied && finished
-    })
-    .await;
+    let mut messages =
+        wait_for_document_response(&mut driver, &target.session_id, 4, network_id).await;
     messages.extend(send_cdp_command(
         &mut driver,
         5,

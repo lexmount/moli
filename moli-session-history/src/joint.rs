@@ -57,7 +57,16 @@ impl JointSessionHistory {
     }
 
     pub fn entry(&self, context: SessionHistoryContextId) -> Option<&SessionHistoryEntry> {
-        self.frames.get(&context)?.entry_at(self.current)
+        self.entry_at(context, self.current)
+    }
+
+    pub fn entry_at(
+        &self,
+        context: SessionHistoryContextId,
+        index: usize,
+    ) -> Option<&SessionHistoryEntry> {
+        self.steps.get(index)?;
+        self.frames.get(&context)?.entry_at(index)
     }
 
     /// Attaching an initial document adds no step. Its entry is also active at
@@ -161,7 +170,12 @@ impl JointSessionHistory {
         Some(i64::try_from(next).ok()? - i64::try_from(self.current).ok()?)
     }
 
-    pub fn steps_for_entry(
+    pub fn step_at(&self, index: usize) -> Option<SessionHistoryStepId> {
+        self.steps.get(index).copied()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn steps_for_entry(
         &self,
         context: SessionHistoryContextId,
         key: &NavigationHistoryEntryKey,

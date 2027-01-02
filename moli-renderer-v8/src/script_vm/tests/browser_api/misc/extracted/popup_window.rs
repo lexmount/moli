@@ -80,7 +80,7 @@ fn window_open_parent_target_uses_the_receiver_browsing_context() {
                                 expected !== window,
                                 opened === expected,
                                 opened === window,
-                                expected.location.href === ({url:?} || parentHref),
+                                expected.location.href === parentHref,
                                 receiver.location.href === receiverHref,
                                 location.href === 'https://window-open-parent.test/source',
                                 seen
@@ -101,6 +101,20 @@ fn window_open_parent_target_uses_the_receiver_browsing_context() {
                         vm.take_pending_location_navigation_with_seed().is_none(),
                         "{description}"
                     );
+                    if !url.is_empty() {
+                        let pending = vm
+                            ._context_host
+                            .borrow()
+                            .pending_live_child_browsing_context_navigation_snapshot();
+                        assert!(
+                            pending.iter().any(|(_, bootstrap)| matches!(
+                                bootstrap,
+                                crate::native_bridge::ChildBrowsingContextBootstrap::Url(target)
+                                    if target.as_str() == url
+                            )),
+                            "{description} {pending:?}"
+                        );
+                    }
                 }
             }
         }
@@ -2256,6 +2270,87 @@ async fn popup_redirected_traversal_replaces_only_the_target_document() {
     let previous = take_popup_request(&listener, "/a").await;
     finish_popup_response(&mut vm, &loader, previous, Some("<p>A</p>")).await;
     assert_eq!(vm.eval("popup.document.body.textContent").unwrap(), "A");
+}
+
+#[tokio::test]
+async fn popup_location_commits_use_the_live_history_and_publish_activation_before_events() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let loader = ResourceRequestClient::new(&moli_fetch::FetchConfig::default()).unwrap();
+    let mut vm = new_storage_page_task_executor_test_vm_with_loader(&origin, &loader);
+    vm.eval("globalThis.popup = open('/a', 'report')").unwrap();
+    let a = take_popup_request(&listener, "/a").await;
+    finish_popup_response(&mut vm, &loader, a, Some("<title>A</title>")).await;
+
+    vm.eval(
+        r#"
+        globalThis.changes = [];
+        popup.navigation.oncurrententrychange = event => {
+            const nav = popup.navigation;
+            changes.push([
+                event.navigationType, nav.activation.navigationType, popup.document.title,
+                nav.activation.entry === nav.currentEntry, event.from.key === nav.activation.from.key,
+                popup.history.length
+            ].join('|'));
+        };
+        popup.location.assign('/b');
+        "#,
+    )
+    .unwrap();
+    let b = take_popup_request(&listener, "/b").await;
+    finish_popup_response(&mut vm, &loader, b, Some("<title>B</title>")).await;
+    vm.eval("popup.location.replace('/c')").unwrap();
+    let c = take_popup_request(&listener, "/c").await;
+    finish_popup_response(&mut vm, &loader, c, Some("<title>C</title>")).await;
+    assert_eq!(
+        vm.eval("changes.join(',')").unwrap(),
+        "push|push|B|true|true|2,replace|replace|C|true|true|2"
+    );
+
+    vm.eval(
+        r#"
+        popup.navigation.oncurrententrychange = null;
+        popup.history.replaceState(1, '');
+        globalThis.outgoing = popup.navigation.activation;
+        popup.location.reload();
+        "#,
+    )
+    .unwrap();
+    let reload = take_popup_request(&listener, "/c").await;
+    assert_eq!(
+        vm.eval(
+            r#"
+            popup.history.pushState(2, '', '/d');
+            globalThis.pushed = popup.navigation.currentEntry.key;
+            popup.navigation.activation === outgoing
+            "#,
+        )
+        .unwrap(),
+        "true"
+    );
+    finish_popup_response(&mut vm, &loader, reload, Some("<title>Reload</title>")).await;
+    assert_eq!(
+        vm.eval(
+            r#"[
+                popup.document.title, popup.location.pathname, popup.history.length,
+                popup.history.state === null, popup.navigation.activation.navigationType,
+                popup.navigation.currentEntry.key === pushed, popup.navigation.activation.from.key === pushed,
+                popup.navigation.entries()[1].sameDocument
+            ].join('|')"#,
+        )
+        .unwrap(),
+        "Reload|/c|3|true|reload|true|true|false"
+    );
+    vm.eval("popup.history.back()").unwrap();
+    let back = take_popup_request(&listener, "/c").await;
+    finish_popup_response(&mut vm, &loader, back, Some("<title>Back</title>")).await;
+    assert_eq!(
+        vm.eval(
+            "[popup.document.title, popup.history.state, popup.navigation.canGoForward].join('|')"
+        )
+        .unwrap(),
+        "Back|1|true"
+    );
 }
 
 #[tokio::test]

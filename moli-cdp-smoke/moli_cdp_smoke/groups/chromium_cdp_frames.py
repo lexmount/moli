@@ -422,7 +422,9 @@ async def _verify_chromium_page_fragment_navigation_sample(state: SmokeState) ->
     await state.cdp.send("Page.enable")
     base_url = f"{state.fixture}/plain"
     first = await state.cdp.send("Page.navigate", {"url": base_url})
-    await state.page.wait_for_load_state("load", timeout=10_000)
+    # Page.navigate can reply at headers while the previous page is still
+    # loaded. Only navigate to the fragment once this document has loaded.
+    await state.page.wait_for_url(base_url, wait_until="load", timeout=10_000)
     if not first.get("frameId"):
         raise SmokeError(f"Page.navigate should return frameId for normal navigation: {first}")
 
@@ -430,17 +432,26 @@ async def _verify_chromium_page_fragment_navigation_sample(state: SmokeState) ->
     second = await state.cdp.send("Page.navigate", {"url": fragment_url})
     if second.get("errorText"):
         raise SmokeError(f"Page.navigate fragment navigation should not fail: {second}")
+    if second.get("loaderId"):
+        await state.page.wait_for_url(fragment_url, wait_until="commit", timeout=10_000)
     location_result = await state.cdp.send(
         "Runtime.evaluate",
-        {"expression": "location.href", "returnByValue": True},
+        {"expression": "[location.href, history.length]", "returnByValue": True},
     )
+    history = await state.cdp.send("Page.getNavigationHistory")
     assert_equal(
         location_result.get("result", {}).get("value"),
-        fragment_url,
-        "Chromium Page.navigate fragment location sample",
+        [fragment_url, len(history["entries"])],
+        "Page.navigate fragment URL and joint history length",
     )
     if second.get("frameId") and second.get("frameId") != first.get("frameId"):
         raise SmokeError(f"Page.navigate fragment should stay in the same frame: {first} -> {second}")
+    index = history["currentIndex"]
+    assert_equal(
+        [entry["url"] for entry in history["entries"][index - 1 : index + 1]],
+        [base_url, fragment_url],
+        "Back from a fragment should retain the preceding document",
+    )
     state.record("chromium_page_fragment_navigation_sample")
 
 

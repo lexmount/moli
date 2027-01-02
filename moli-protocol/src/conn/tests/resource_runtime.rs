@@ -3920,11 +3920,16 @@ async fn redirected_error_documents_report_the_last_failed_url() {
             .await
             .unwrap();
         let navigation = commit_navigation_outcome_for_test(&mut conn, outcome).await;
-        let failed_url = navigation
-            .network_error_page
+        assert_eq!(navigation.response_status, 404);
+        let error = navigation.document_progress.as_ref().unwrap_err();
+        let events = error
+            .pending_response
             .as_ref()
-            .unwrap()
-            .unreachable_url();
+            .expect("original HTTP response");
+        assert_eq!(events.response_status, 404);
+        assert_eq!(events.redirect_chain.len(), 1);
+        assert_eq!(navigation.response_headers.fields, events.response_headers);
+        let failed_url = error.unreachable_url();
         assert_eq!(failed_url.as_str(), format!("http://{addr}/{path}"));
         assert_eq!(&navigation.requested_url, failed_url);
     }
@@ -3977,6 +3982,16 @@ async fn data_image_navigation_loads_from_synthetic_response_without_curl() {
     assert_eq!(
         navigation.response_headers.fields,
         vec![("Content-Type".to_owned(), b"image/png".to_vec())]
+    );
+    assert_eq!(
+        navigation
+            .document_progress
+            .as_ref()
+            .unwrap()
+            .body()
+            .materialize_bytes()
+            .unwrap(),
+        [0x00, 0xff, b'a'],
     );
     assert!(navigation.pending_download.is_none());
 

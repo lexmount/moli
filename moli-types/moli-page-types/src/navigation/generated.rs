@@ -1,47 +1,52 @@
 //! Browser-generated input shared by protocol and standalone navigations.
 
 use super::NavigationError;
-use moli_fetch::{RawResponse, ResponseHead};
+use moli_web_mime::{MimeType, parse_mime_type};
+use std::sync::Arc;
 use url::Url;
 
 pub const NETWORK_ERROR_PAGE_URL: &str = "chrome-error://chromewebdata/";
 
-pub fn error_document(url: &Url, error: &NavigationError) -> RawResponse {
-    let html = match error {
-        NavigationError::EmptyHttpResponse(status) => http_error_page_html(url, *status),
-        _ => network_error_page_html(url, error.error_text()),
-    };
-    html_response(
-        Url::parse(NETWORK_ERROR_PAGE_URL).expect("valid internal error URL"),
-        html,
-    )
+/// Parser input owned by the browser. The original resource remains the
+/// sole source of status, headers, redirects and network observations.
+#[derive(Debug, Clone)]
+pub struct GeneratedDocument {
+    pub url: Url,
+    pub markup: String,
+    pub mime: Arc<MimeType>,
 }
 
-pub fn image_document(url: &Url) -> RawResponse {
-    let src = escape_page_html(url.as_str());
-    html_response(url.clone(), format!(r#"<!doctype html><img src="{src}">"#))
-}
+impl GeneratedDocument {
+    pub fn error(url: &Url, error: &NavigationError) -> Self {
+        let html = match error {
+            NavigationError::EmptyHttpResponse(status) => http_error_page_html(url, *status),
+            _ => network_error_page_html(url, error.error_text()),
+        };
+        Self::html(
+            Url::parse(NETWORK_ERROR_PAGE_URL).expect("valid internal error URL"),
+            html,
+        )
+    }
 
-fn html_response(final_url: Url, html: String) -> RawResponse {
-    RawResponse::from_head_and_body(
-        ResponseHead {
-            status_text: None,
-            final_url,
-            status: 200,
-            headers: vec![(
-                "content-type".to_owned(),
-                b"text/html; charset=utf-8".to_vec(),
-            )],
-            request_cookie_report: None,
-            cookie_set_reports: Vec::new(),
-            redirected: false,
-            redirect_chain: Vec::new(),
-            from_cache: false,
-            cache_state: Default::default(),
-            network_metadata: Default::default(),
-        },
-        html.into_bytes(),
-    )
+    pub fn image(url: &Url) -> Self {
+        let src = escape_page_html(url.as_str());
+        Self::html(url.clone(), format!(r#"<!doctype html><img src="{src}">"#))
+    }
+
+    fn html(url: Url, markup: String) -> Self {
+        Self {
+            url,
+            markup,
+            mime: Arc::new(parse_mime_type("text/html;charset=utf-8").expect("valid HTML MIME")),
+        }
+    }
+
+    pub fn parser_headers(&self) -> moli_fetch::DocumentHeaders {
+        moli_fetch::DocumentHeaders {
+            fields: Vec::new(),
+            mime: Some(self.mime.clone()),
+        }
+    }
 }
 
 fn escape_page_html(value: &str) -> String {
@@ -74,6 +79,28 @@ fn http_error_page_html(unreachable_url: &Url, status: u16) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn generated_parser_inputs_have_a_mime_and_no_http_fields() {
+        let image = Url::parse("data:image/png;base64,AQID").unwrap();
+        let image_document = GeneratedDocument::image(&image);
+        assert_eq!(image_document.url, image);
+        assert!(image_document.markup.contains("<img src="));
+        let failed = Url::parse("https://example.test/missing").unwrap();
+        let error = GeneratedDocument::error(&failed, &NavigationError::EmptyHttpResponse(404));
+        assert_eq!(error.url.as_str(), NETWORK_ERROR_PAGE_URL);
+        assert!(error.markup.contains("HTTP ERROR 404"));
+        for input in [image_document, error] {
+            let headers = input.parser_headers();
+            assert!(headers.fields.is_empty());
+            assert_eq!(
+                headers.mime.as_ref().unwrap().to_string(),
+                "text/html;charset=utf-8"
+            );
+        }
+    }
+
     #[test]
     fn network_error_page_escapes_url_and_error_markup() {
         let url = url::Url::parse("https://error.test/path?first=1&second=2").unwrap();

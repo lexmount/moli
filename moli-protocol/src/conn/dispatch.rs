@@ -774,12 +774,19 @@ impl CdpConnection {
         // Browser observers can subscribe before parsing finishes. Inspector
         // IO needs only the exact prepared endpoint; ordinary Main work waits
         // for the navigation's Page adoption.
-        if command.renderer_access() == CdpRendererCommandAccess::OwnerIndependent
-            || (command.can_use_prepared_inspector_endpoint()
-                && slot
-                    .page_slot()
-                    .prepared_document_inspector_endpoint()
-                    .is_some())
+        if command.renderer_access() == CdpRendererCommandAccess::OwnerIndependent {
+            // Page.navigate can supersede a pending fetch or a running parser.
+            // First publish a Document already entering its commit boundary.
+            return slot
+                .page_slot()
+                .document_commit_waiter()
+                .map(SessionCommandPageWaiter::Navigation);
+        }
+        if command.can_use_prepared_inspector_endpoint()
+            && slot
+                .page_slot()
+                .prepared_document_inspector_endpoint()
+                .is_some()
         {
             return None;
         }
@@ -880,18 +887,20 @@ impl CdpConnection {
             let owner = CommandOwnerScope::capture(self, req.session_id());
             let waiter = self.session_command_page_waiter(&owner, command);
             if let Some(session) = self.target_devtools_session_state_for_owner(&owner) {
-                let queue = if command.renderer_access() == CdpRendererCommandAccess::Io {
-                    &session.lifecycle.io_admission
-                } else {
-                    &session.lifecycle.main_admission
+                let queue = match command.renderer_access() {
+                    CdpRendererCommandAccess::Io => &session.lifecycle.io_admission,
+                    // A replacement may unblock a parser that is holding up
+                    // Main commands. Only initial Page creation shares their FIFO.
+                    CdpRendererCommandAccess::OwnerIndependent
+                        if !matches!(waiter, Some(SessionCommandPageWaiter::Initial(_))) =>
+                    {
+                        &session.lifecycle.navigation_admission
+                    }
+                    _ => &session.lifecycle.main_admission,
                 };
-                let admission = direct_admission.take().or_else(|| {
-                    (waiter.is_some()
-                        || (command.renderer_access()
-                            != CdpRendererCommandAccess::OwnerIndependent
-                            && queue.has_pending()))
-                    .then(|| queue.reserve())
-                });
+                let admission = direct_admission
+                    .take()
+                    .or_else(|| (waiter.is_some() || queue.has_pending()).then(|| queue.reserve()));
                 if let Some(admission) = admission {
                     if (waiter.is_some() || admission.waits_for_predecessor())
                         && let Ok(host) = ProtocolPageHostScope::capture(self, &owner)

@@ -1,4 +1,6 @@
-use moli_core::page::RendererDocumentSourcedTopLevelLocationNavigation;
+use moli_core::page::{
+    RendererDocumentSourcedTopLevelLocationNavigation, RendererPendingTopLevelHistoryTraversal,
+};
 
 use super::TargetPageResidenceIdentity;
 
@@ -23,7 +25,7 @@ pub(crate) struct TopLevelNavigationOwnerAction {
 #[derive(Debug, PartialEq)]
 pub(crate) enum TopLevelNavigationRequest {
     Location(RendererDocumentSourcedTopLevelLocationNavigation),
-    History(moli_core::page::RendererPendingTopLevelHistoryTraversal),
+    History(RendererPendingTopLevelHistoryTraversal),
 }
 
 impl TopLevelNavigationOwnerAction {
@@ -46,7 +48,7 @@ impl TopLevelNavigationOwnerAction {
 
     pub(crate) fn history(
         page_owner: TargetPageResidenceIdentity,
-        traversal: moli_core::page::RendererPendingTopLevelHistoryTraversal,
+        traversal: RendererPendingTopLevelHistoryTraversal,
     ) -> Self {
         Self {
             page_owner,
@@ -58,9 +60,9 @@ impl TopLevelNavigationOwnerAction {
         &self.page_owner
     }
 
-    pub(crate) fn history_delta(&self) -> Option<i64> {
+    pub(crate) fn history_traversal(&self) -> Option<RendererPendingTopLevelHistoryTraversal> {
         match &self.navigation {
-            TopLevelNavigationRequest::History(traversal) => Some(traversal.delta),
+            TopLevelNavigationRequest::History(traversal) => Some(*traversal),
             TopLevelNavigationRequest::Location(_) => None,
         }
     }

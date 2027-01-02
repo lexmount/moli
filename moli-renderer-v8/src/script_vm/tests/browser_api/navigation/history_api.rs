@@ -1,6 +1,45 @@
 use super::*;
 
 #[test]
+fn local_child_history_checks_the_document_url_separately_from_its_base() {
+    let mut vm = new_storage_html_test_vm("https://parent.test/page");
+    vm.exec(
+        r#"
+        const blank = document.createElement("iframe");
+        const inline = document.createElement("iframe");
+        inline.srcdoc = "<p>inline</p>";
+        const root = document.body || document.documentElement || document;
+        root.appendChild(blank);
+        root.appendChild(inline);
+        "#,
+        None,
+    )
+    .unwrap();
+    vm.drain_pending_child_frame_work_for_test();
+    let result = vm
+        .eval(
+            r##"
+        [blank, inline].map(frame => {
+            const w = frame.contentWindow;
+            const url = w.location.href;
+            const denied = ["/edited", "#relative"].map(target => {
+                try { w.history.pushState(1, "", target); return "accepted"; }
+                catch (error) { return error.name; }
+            });
+            w.history.replaceState(2, "", url + "#kept");
+            w.history.replaceState(3, "");
+            return [...denied, w.location.href, w.history.state].join("|");
+        }).join(",")
+        "##,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "SecurityError|SecurityError|about:blank#kept|3,SecurityError|SecurityError|about:srcdoc#kept|3"
+    );
+}
+
+#[test]
 fn history_navigation_arguments_use_webidl_conversion() {
     let mut vm = new_storage_test_vm("https://example.com/base");
 

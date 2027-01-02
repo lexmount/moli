@@ -5,6 +5,7 @@ use NavigationError::{EmptyHttpResponse, InvalidDownload};
 use NavigationOutcome::{Commit, Download, ErrorPage, Retain};
 use NavigationPlan::{CheckHttpBody, Ready};
 use RetainReason::{NoContent, UnsupportedViewer};
+use url::Url;
 
 const HTTP: &str = "https://example.test/page";
 const BLOB: &str = "blob:https://example.test/id";
@@ -32,6 +33,8 @@ fn head(url: &str, mime: &str) -> ResponseHead {
 fn assert_frames(head: &ResponseHead, main: NavigationOutcome, child: NavigationOutcome) {
     let plan = NavigationPlan::for_main(&mut head.clone());
     let outcome = NavigationOutcome::for_child(&mut head.clone());
+    assert_eq!(NavigationPlan::captured(&mut head.clone(), 0), main);
+    assert_eq!(NavigationPlan::captured(&mut head.clone(), 1), main);
     assert_eq!((plan, outcome), (Ready(main), child), "{head:?}");
 }
 
@@ -123,8 +126,8 @@ fn only_the_main_http_error_document_depends_on_body_presence() {
             let plan = NavigationPlan::for_main(&mut response);
             assert_eq!(plan, CheckHttpBody { status });
             let error = ErrorPage(EmptyHttpResponse(status));
-            assert_eq!(plan.clone().resolve(false), error);
-            assert_eq!(plan.resolve(true), Commit(Response));
+            assert_eq!(NavigationPlan::captured(&mut response, 0), error);
+            assert_eq!(NavigationPlan::captured(&mut response, 1), Commit(Response));
             let child = NavigationOutcome::for_child(&mut response);
             assert_eq!(child, Commit(Response));
         }
@@ -133,6 +136,17 @@ fn only_the_main_http_error_document_depends_on_body_presence() {
         let error = ErrorPage(InvalidDownload);
         assert_frames(&binary, error.clone(), error);
     }
+}
+
+#[test]
+fn only_committing_outcomes_need_a_renderer() {
+    assert!(Commit(Response).commits_document());
+    assert!(Commit(Image).commits_document());
+    assert!(ErrorPage(InvalidDownload).commits_document());
+    assert!(!Retain(NoContent).commits_document());
+    assert!(!Retain(UnsupportedViewer).commits_document());
+    assert!(!Download(Transfer).commits_document());
+    assert!(!Download(Cancel).commits_document());
 }
 
 #[test]

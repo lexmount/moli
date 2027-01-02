@@ -4582,6 +4582,7 @@ impl PageVm {
                     .uses_interactive_viewport_navigation()
                 && let Some(seed) = &env.navigation_bootstrap_entry
                 && let Some(history) = &seed.session_history.traversable
+                && let Some(entry) = moli_page_types::CommittedHistoryEntry::from_seed(seed)
             {
                 let document_url = self.vm().document_runtime.document_url();
                 let url = followed_navigation::failed_navigation_target(document_url, seed)
@@ -4594,6 +4595,7 @@ impl PageVm {
                             url,
                             commit: seed.session_history.commit,
                             position: history.position(),
+                            entry,
                         },
                     ),
                 ]);
@@ -4602,7 +4604,7 @@ impl PageVm {
                 && let Some(history) = env
                     .main_document_commit
                     .as_ref()
-                    .and_then(|commit| commit.browser_history)
+                    .and_then(|commit| commit.browser_history.as_ref())
             {
                 self.vm_mut()
                     .install_session_history_position(history.position);

@@ -6,14 +6,16 @@ use crate::content_security_policy::{
     ContentSecurityPolicy, ContentSecurityPolicyScriptElementRequest,
 };
 use crate::document_response_decoder::DecodedDocument;
+use crate::runtime::AuxiliaryDocument;
 use crate::{
     content_security_policy::content_security_policy_forces_opaque_origin,
     context_bootstrap::{
         HistoryDestination, LocationNavigationKind, SIMPLE_EVENT_TARGET_LISTENERS_SLOT,
-        WINDOW_NAME_SLOT, apply_local_window_location_navigation,
-        clear_simple_window_event_handler_values, dispatch_simple_event_target_event,
-        initialize_simple_event_target, install_navigation_bootstrap_entry_for_holder,
-        install_simple_window_event_handlers, install_storage_aliases_for_window,
+        WINDOW_NAME_SLOT, clear_simple_window_event_handler_values,
+        commit_popup_navigation_history, dispatch_simple_event_target_event,
+        history_entry_seed_for_cross_document_location, history_entry_seed_for_reload,
+        initialize_simple_event_target, install_simple_window_event_handlers,
+        install_storage_aliases_for_window,
         install_window_location_history_navigation_runtime_state, popup_history_seed_for_traversal,
         scoped_indexed_db_factory, should_dispatch_hash_change,
         sync_document_location_runtime_state_from_window,
@@ -52,7 +54,7 @@ use crate::{
 use anyhow::Result;
 use moli_fetch::{NetworkFetchResult, Request, ResponseBody, ResponseHead};
 use moli_page_types::navigation::{
-    DocumentInput, NETWORK_ERROR_PAGE_URL, NavigationAction, NavigationPlan,
+    DocumentSource, GeneratedDocument, NETWORK_ERROR_PAGE_URL, NavigationOutcome, NavigationPlan,
 };
 use moli_session_history::{NavigationHistoryEntryKey, SessionHistoryStepId};
 use moli_storage_key::{MoliStorageKey, StoragePartitionRelation, site_for_url};
@@ -196,6 +198,42 @@ enum PendingPopupHistory {
         key: NavigationHistoryEntryKey,
         step: Option<SessionHistoryStepId>,
     },
+}
+
+impl PendingPopupHistory {
+    /// Resolve the operation against the outgoing Document immediately before
+    /// replacement. While the response was pending its entries could change.
+    fn capture<'s>(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        window: v8::Local<'s, v8::Object>,
+        destination: HistoryDestination<'_>,
+    ) -> Option<NavigationHistoryEntrySeed> {
+        use moli_page_types::NavigationHistoryMutation;
+        let mut seed = match self {
+            Self::Initial => {
+                moli_page_types::initial_navigation_history_seed(false, destination.url().as_str())
+            }
+            Self::Location(LocationNavigationKind::Reload) => {
+                history_entry_seed_for_reload(scope, window)?
+            }
+            Self::Location(kind) => history_entry_seed_for_cross_document_location(
+                scope,
+                window,
+                destination.url(),
+                if kind == LocationNavigationKind::Assign {
+                    NavigationHistoryMutation::Push
+                } else {
+                    NavigationHistoryMutation::Replace
+                },
+            )?,
+            Self::Traversal { key, step } => {
+                popup_history_seed_for_traversal(scope, window, &key, step)?
+            }
+        };
+        destination.apply_to(&mut seed);
+        Some(seed)
+    }
 }
 
 /// A later navigation to about:blank also commits a Document. Only the
@@ -1179,6 +1217,11 @@ impl PageScriptHost {
         let kind = self
             .lightweight_popup_effective_navigation_kind(popup_id, LocationNavigationKind::Assign);
         let queue_synthetic_load = if moli_url::is_about_blank(&target_url) {
+            let seed = PendingPopupHistory::Location(kind).capture(
+                scope,
+                window,
+                HistoryDestination::Document(&target_url),
+            )?;
             let storage_scope = self.lightweight_popup_storage_scope_for_initiated_navigation(
                 scope,
                 opener,
@@ -1220,7 +1263,7 @@ impl PageScriptHost {
                 navigation_task,
                 window,
                 target_url,
-                kind,
+                seed,
             )
         } else {
             let request =
@@ -1567,7 +1610,7 @@ impl PageScriptHost {
         task: LightweightPopupNavigationTaskToken,
         window: v8::Local<'s, v8::Object>,
         target_url: Url,
-        kind: LocationNavigationKind,
+        seed: NavigationHistoryEntrySeed,
     ) -> bool {
         if !self.lightweight_popup_committed_navigation_task_is_current(task) {
             return false;
@@ -1588,13 +1631,8 @@ impl PageScriptHost {
             &base_url,
             &document_referrer,
         );
-        self.install_lightweight_popup_empty_document(scope, popup_id, window, target_url.clone());
-        apply_local_window_location_navigation(
-            scope,
-            window,
-            HistoryDestination::Document(&target_url),
-            kind,
-        );
+        self.install_lightweight_popup_empty_document(scope, popup_id, window, target_url);
+        commit_popup_navigation_history(scope, window, seed);
         if !self.lightweight_popup_committed_navigation_task_is_current(task) {
             return false;
         }
@@ -1830,6 +1868,13 @@ impl PageScriptHost {
         };
         let kind = self.lightweight_popup_effective_navigation_kind(popup_id, kind);
         if moli_url::is_about_blank(&target_url) {
+            let Some(seed) = PendingPopupHistory::Location(kind).capture(
+                scope,
+                window,
+                HistoryDestination::Document(&target_url),
+            ) else {
+                return false;
+            };
             navigation_state.reset_for_empty_document(target_url.clone());
             let inherited_origin = self
                 .window_access_origin_for_dispatch_scope(self.entered_owner_dispatch_scope(scope));
@@ -1855,7 +1900,7 @@ impl PageScriptHost {
                 navigation_task,
                 window,
                 target_url,
-                kind,
+                seed,
             ) {
                 self.queue_lightweight_popup_load_event(navigation_task);
             }
@@ -1917,7 +1962,6 @@ impl PageScriptHost {
                 &base_url,
                 document_referrer,
             );
-            install_navigation_bootstrap_entry_for_holder(scope, window, &entry_seed);
             navigation_state.reset_for_empty_document(target_url.clone());
             if !self.commit_lightweight_popup_document(
                 scope,
@@ -1941,6 +1985,7 @@ impl PageScriptHost {
             }
             self.unregister_service_worker_popup_client(popup_id);
             self.install_lightweight_popup_empty_document(scope, popup_id, window, target_url);
+            commit_popup_navigation_history(scope, window, entry_seed);
             self.queue_lightweight_popup_load_event(navigation_task);
             return true;
         }
@@ -2558,10 +2603,14 @@ impl PageScriptHost {
             use anyhow::Context as _;
 
             let result: Result<PopupDocumentLoadOutcome> = async {
-                let (response, unreachable_url, journal, worker_client) = match (local, response) {
+                let (loaded, journal, worker_client) = match (local, response) {
                     (Some(response), _) => {
                         task_resource_loader.note_external_response_ready()?;
-                        (response?.into_body(), None, Default::default(), None)
+                        (
+                            decode_popup_navigation_response(response?.into_body()).await?,
+                            Default::default(),
+                            None,
+                        )
                     }
                     (None, Some(receiver)) => {
                         let response = receiver
@@ -2569,8 +2618,7 @@ impl PageScriptHost {
                             .context("auxiliary navigation was cancelled")??;
                         task_resource_loader.note_external_response_ready()?;
                         (
-                            response.response.into_body(),
-                            response.unreachable_url,
+                            decode_auxiliary_popup_document(response).await?,
                             Default::default(),
                             None,
                         )
@@ -2587,16 +2635,13 @@ impl PageScriptHost {
                         let (response, observation_journal) =
                             resource.fetch_result.into_parts_with_observation_journal();
                         (
-                            response.into_body(),
-                            None,
+                            decode_popup_navigation_response(response.into_body()).await?,
                             observation_journal,
                             resource.reserved_service_worker_client,
                         )
                     }
                 };
-                let Some(loaded) =
-                    decode_popup_navigation_response(response, unreachable_url).await?
-                else {
+                let Some(loaded) = loaded else {
                     return Ok(PopupDocumentLoadOutcome::IgnoredNavigation);
                 };
                 Ok(PopupDocumentLoadOutcome::Loaded(Box::new(
@@ -2752,23 +2797,8 @@ impl PageScriptHost {
                     unreachable_url.as_ref(),
                     loaded.redirected,
                 );
-                let history_seed = match &pending.history {
-                    PendingPopupHistory::Initial => {
-                        Some(moli_page_types::initial_navigation_history_seed(
-                            false,
-                            destination.url().as_str(),
-                        ))
-                    }
-                    PendingPopupHistory::Location(_) => None,
-                    PendingPopupHistory::Traversal { key, step } => {
-                        let Some(mut seed) =
-                            popup_history_seed_for_traversal(scope, window, key, *step)
-                        else {
-                            return PopupDocumentLoadApplication::NotApplied;
-                        };
-                        destination.apply_to(&mut seed);
-                        Some(seed)
-                    }
+                let Some(history_seed) = pending.history.capture(scope, window, destination) else {
+                    return PopupDocumentLoadApplication::NotApplied;
                 };
                 let storage_scope = self.lightweight_popup_response_storage_scope(
                     &final_url,
@@ -2833,11 +2863,7 @@ impl PageScriptHost {
                         character_set: Some(&loaded.character_set),
                     },
                 );
-                if let Some(seed) = history_seed {
-                    install_navigation_bootstrap_entry_for_holder(scope, window, &seed);
-                } else if let PendingPopupHistory::Location(kind) = pending.history
-                    && apply_local_window_location_navigation(scope, window, destination, kind)
-                {
+                if commit_popup_navigation_history(scope, window, history_seed) {
                     body_activity = PopupDocumentLoadBodyActivity::PageCodeOrEventDispatchAttempted;
                 }
                 if !self.lightweight_popup_committed_navigation_task_is_current(task) {
@@ -5086,24 +5112,68 @@ fn lightweight_popup_javascript_url_callback<'s>(
     }
 }
 
+fn generated_popup_document(
+    document: GeneratedDocument,
+    redirected: bool,
+    unreachable_url: Option<Url>,
+) -> LoadedPopupDocument {
+    LoadedPopupDocument {
+        policy_container: DocumentPolicyContainer::from_navigation_response_headers(
+            &[],
+            &document.url,
+        ),
+        content_type: Some(document.mime.essence()),
+        character_set: "UTF-8".to_owned(),
+        markup: document.markup,
+        final_url: document.url,
+        redirected,
+        unreachable_url,
+    }
+}
+
+async fn decode_auxiliary_popup_document(
+    document: AuxiliaryDocument,
+) -> Result<Option<LoadedPopupDocument>> {
+    match document {
+        AuxiliaryDocument::Response(response) => {
+            decode_popup_navigation_response(response.into_body()).await
+        }
+        AuxiliaryDocument::ErrorPage {
+            error,
+            unreachable_url,
+        } => Ok(Some(generated_popup_document(
+            GeneratedDocument::error(&unreachable_url, &error),
+            false,
+            Some(unreachable_url),
+        ))),
+    }
+}
+
 async fn decode_popup_navigation_response(
     (mut head, body): (ResponseHead, ResponseBody),
-    mut unreachable_url: Option<Url>,
 ) -> Result<Option<LoadedPopupDocument>> {
     let redirected = head.was_redirected();
     let (outcome, body) = NavigationPlan::for_main(&mut head)
         .response_body(body)
         .await?;
-    let (mut head, body) = match outcome.prepare(&head.final_url) {
-        NavigationAction::Retain(_) | NavigationAction::Download(_) => return Ok(None),
-        NavigationAction::Document(DocumentInput::Response) => (head, body),
-        NavigationAction::Document(DocumentInput::Generated { response, error }) => {
-            if error.is_some() {
-                unreachable_url.get_or_insert(head.final_url);
-            }
-            response.into_body()
+    match outcome {
+        NavigationOutcome::Retain(_) | NavigationOutcome::Download(_) => return Ok(None),
+        NavigationOutcome::Commit(DocumentSource::Response) => {}
+        NavigationOutcome::Commit(DocumentSource::Image) => {
+            return Ok(Some(generated_popup_document(
+                GeneratedDocument::image(&head.final_url),
+                redirected,
+                None,
+            )));
         }
-    };
+        NavigationOutcome::ErrorPage(error) => {
+            return Ok(Some(generated_popup_document(
+                GeneratedDocument::error(&head.final_url, &error),
+                redirected,
+                Some(head.final_url),
+            )));
+        }
+    }
     let bytes = body.into_materialized_bytes().await?;
     let mime = head.select_document_mime();
     let content_type = mime.as_ref().map(|mime| mime.essence());
@@ -5125,7 +5195,7 @@ async fn decode_popup_navigation_response(
         content_type,
         character_set: character_set.to_owned(),
         markup,
-        unreachable_url,
+        unreachable_url: None,
     }))
 }
 
@@ -5165,7 +5235,7 @@ mod tests {
             .network_metadata
             .preserve_document_mime(&head(200, "application/xml; charset=windows-1252").headers);
         let body = ResponseBody::materialized_bytes(b"<page>caf\xe9</page>".to_vec());
-        let loaded = decode_popup_navigation_response((response, body), None)
+        let loaded = decode_popup_navigation_response((response, body))
             .await
             .unwrap()
             .unwrap();
@@ -5183,7 +5253,7 @@ mod tests {
         let stream = moli_fetch::StreamingRawResponse::from_materialized(response, vec![1, 2]);
         let cancel = stream.cancellation_handle();
         assert!(
-            decode_popup_navigation_response(stream.into_body(), None)
+            decode_popup_navigation_response(stream.into_body())
                 .await
                 .unwrap()
                 .is_none()
@@ -5201,7 +5271,7 @@ mod tests {
                 .into_body()
         };
         let url = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
-        let image = decode_popup_navigation_response(resolve(url), None)
+        let image = decode_popup_navigation_response(resolve(url))
             .await
             .unwrap()
             .unwrap();
@@ -5210,7 +5280,7 @@ mod tests {
         assert!(image.markup.contains("<img src="));
         let binary = resolve("data:application/octet-stream;base64,AQID");
         assert!(
-            decode_popup_navigation_response(binary, None)
+            decode_popup_navigation_response(binary)
                 .await
                 .unwrap()
                 .is_none()
@@ -5225,7 +5295,7 @@ mod tests {
             response.clone(),
             markup.as_bytes().to_vec(),
         );
-        let loaded = decode_popup_navigation_response(stream.into_body(), None)
+        let loaded = decode_popup_navigation_response(stream.into_body())
             .await
             .unwrap()
             .unwrap();
@@ -5234,7 +5304,7 @@ mod tests {
 
         let destination = response.final_url.clone();
         let empty = ResponseBody::materialized_bytes(Vec::new());
-        let loaded = decode_popup_navigation_response((response, empty), None)
+        let loaded = decode_popup_navigation_response((response, empty))
             .await
             .unwrap()
             .unwrap();
@@ -5245,24 +5315,15 @@ mod tests {
         assert_eq!(final_url.as_str(), NETWORK_ERROR_PAGE_URL);
         assert!(loaded.markup.contains("HTTP ERROR 404"));
 
-        // A browser-owned popup sends the already generated error page.
+        // A browser-owned popup carries the selected error and its failed destination.
         let (producer, receiver) = crate::runtime::RendererAuxiliaryDocumentResponse::channel();
         let error = moli_page_types::navigation::NavigationError::EmptyHttpResponse(404);
-        producer.complete_document(
-            Ok(moli_page_types::navigation::error_document(
-                &destination,
-                &error,
-            )),
-            Some(destination.clone()),
-        );
+        producer.complete_error_page(error, destination.clone());
         let document = receiver.await.unwrap().unwrap();
-        let projected = decode_popup_navigation_response(
-            document.response.into_body(),
-            document.unreachable_url,
-        )
-        .await
-        .unwrap()
-        .unwrap();
+        let projected = decode_auxiliary_popup_document(document)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(projected.unreachable_url, Some(destination));
         assert_eq!(projected.final_url, final_url);
         assert_eq!(projected.markup, loaded.markup);
