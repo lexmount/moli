@@ -182,3 +182,34 @@ fn borrowed_audio_context_close_only_transitions_the_owner() {
     assert_eq!(result, "ok");
     assert_eq!(vm.eval("result").unwrap(), "closed:closed:true");
 }
+
+#[test]
+fn offline_render_settles_once_and_keeps_the_last_partial_quantum() {
+    let mut vm = new_storage_test_vm("https://webaudio.test/");
+    vm.exec(
+        r#"
+        globalThis.renderResult = 'pending';
+        (async () => {
+            const ctx = new OfflineAudioContext(1, 129, 8192);
+            const source = ctx.createBufferSource();
+            source.buffer = ctx.createBuffer(1, ctx.length, ctx.sampleRate);
+            source.buffer.getChannelData(0).fill(1);
+            source.connect(ctx.destination);
+            source.start();
+            source.stop(128 / ctx.sampleRate);
+            const first = ctx.startRendering();
+            let code;
+            try { await ctx.startRendering(); } catch (error) { code = error.name; }
+            const buffer = await first;
+            const samples = buffer.getChannelData(0);
+            return [code, ctx.state, buffer.length, samples[127], samples[128]].join('|');
+        })().then(value => renderResult = value, error => renderResult = String(error));
+        "#,
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        vm.eval("renderResult").unwrap(),
+        "InvalidStateError|closed|129|1|0"
+    );
+}
