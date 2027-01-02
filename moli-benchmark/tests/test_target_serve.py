@@ -45,6 +45,17 @@ class _FakeSampler:
 
 
 class TargetServeTests(unittest.TestCase):
+    def test_reserve_port_skips_fetch_blocked_port(self) -> None:
+        with (
+            patch.object(config._SERVER_PORT_RANDOM, "randint", side_effect=[10_080, 10_081]),
+            patch.object(config.socket, "socket") as create_socket,
+        ):
+            sock = create_socket.return_value
+            sock.getsockname.side_effect = lambda: sock.bind.call_args.args[0]
+            with reserve_port() as lease:
+                self.assertEqual(lease.port, 10_081)
+                sock.bind.assert_called_once_with(("127.0.0.1", 10_081))
+
     def test_reserve_port_uses_server_range_and_holds_process_lease(self) -> None:
         lease = reserve_port()
         try:
