@@ -950,6 +950,50 @@ media.volume = 0.5;
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn media_load_discards_only_its_own_earlier_volume_changes() {
+    run_page_vm_async_test(async move {
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        let (mut page, _source, _wake) = page_vm_with_bound_task_sources_and_owner_wake(
+            &loader,
+            Url::parse("https://example.test/reload-volume")?,
+        );
+        page.vm_mut().eval(
+            r#"
+            globalThis.trace = [];
+            globalThis.audio = new Audio();
+            globalThis.video = document.createElement('video');
+            audio.onvolumechange = () => trace.push('audio');
+            video.onvolumechange = () => trace.push('video');
+            audio.volume = 0.25;
+        "#,
+        )?;
+        let next = PageSelectedTaskTestSelector::MediaElementEvent;
+        let old = page
+            .claim_exact_selected_page_task_for_test(next)
+            .expect("capture the first audio event");
+        page.vm_mut().eval(
+            r#"
+            audio.muted = true;
+            video.volume = 0.25;
+            audio.load();
+            audio.volume = 0.5;
+        "#,
+        )?;
+        page.run_claimed_selected_page_task_for_test(old, &loader)
+            .await?;
+        assert_eq!(page.vm_mut().eval("trace.length")?, "0");
+        while let Some(task) = page.claim_exact_selected_page_task_for_test(next) {
+            page.run_claimed_selected_page_task_for_test(task, &loader)
+                .await?;
+        }
+        assert_eq!(page.vm_mut().eval("trace.join('|')")?, "video|audio");
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("media load scopes volume event cancellation to one player");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn media_captured_volumechange_tasks_retire_without_checkpointing_other_work() {
     run_page_vm_async_test(async move {
         {
