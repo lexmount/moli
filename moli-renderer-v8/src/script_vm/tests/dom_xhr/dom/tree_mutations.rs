@@ -1947,3 +1947,24 @@ fn object_fallback_reflection_does_not_create_a_detached_window() {
         .unwrap();
     assert_eq!(result, "true|true|text/plain|true|true|true");
 }
+
+#[test]
+fn until_found_round_trips_through_hidden_idl_and_removal() {
+    let mut vm = new_parsed_test_vm("https://html.test/", "<!doctype html><body><div></div>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const div = document.querySelector('div');
+  div.hidden = 'until-found';
+  const result = [div.getAttribute('hidden'), div.hidden];
+  div.hidden = true;
+  result.push(div.hidden);
+  div.removeAttribute('hidden');
+  return result.concat(div.hidden, div.hasAttribute('hidden')).join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "until-found|until-found|true|false|false");
+}
