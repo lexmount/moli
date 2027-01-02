@@ -152,7 +152,16 @@ pub(in crate::network_host) fn body_init<'s>(
         return Ok(None);
     }
     if let Ok(object) = v8::Local::<v8::Object>::try_from(value)
-        && let Some(instance) = moli_webapi_declare::WebApiInstance::from_object(scope, object)
+        && let Some(instance) = moli_webapi_declare::WebApiInstance::resolve_any(
+            scope,
+            object,
+            &[
+                web_api_interfaces::Blob::DESCRIPTOR,
+                web_api_interfaces::FormData::DESCRIPTOR,
+                web_api_interfaces::URLSearchParams::DESCRIPTOR,
+                web_api_interfaces::ReadableStream::DESCRIPTOR,
+            ],
+        )
     {
         if instance.implements(scope, web_api_interfaces::Blob::DESCRIPTOR) {
             let mime_type = moli_webapi::blob::blob_mime_type_from_instance(scope, instance)

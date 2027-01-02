@@ -375,7 +375,15 @@ impl<'s> DisconnectSelection<'s> {
             let destination = v8::Local::<v8::Object>::try_from(args.get(0))
                 .ok()
                 .and_then(|object| {
-                    WebApiInstance::from_object(scope, object).map(|id| (object, id))
+                    WebApiInstance::resolve_any(
+                        scope,
+                        object,
+                        &[
+                            web_api_interfaces::AudioNode::DESCRIPTOR,
+                            web_api_interfaces::AudioParam::DESCRIPTOR,
+                        ],
+                    )
+                    .map(|id| (object, id))
                 });
             match destination {
                 Some((node, id))
@@ -389,9 +397,8 @@ impl<'s> DisconnectSelection<'s> {
                 }
                 // Keep AudioParam on the interface conversion path. It must
                 // never be coerced to an output number.
-                Some((_, id))
-                    if id.implements(scope, web_api_interfaces::AudioParam::DESCRIPTOR) => {}
-                _ => {
+                Some(_) => {}
+                None => {
                     let parsed = webidl::parse_args::<DisconnectOutputArgs>(scope, args)?;
                     return Some(Self {
                         output: Some(parsed.output),
@@ -525,7 +532,7 @@ pub(super) fn render_offline<'s>(
     let mut periodic_waves = HashMap::new();
     while let Some(&node) = objects_by_id.get(graph.len()) {
         let is_destination = node == destination;
-        let instance = WebApiInstance::from_object(scope, node);
+        let instance = web_api_interfaces::AudioNode::DESCRIPTOR.resolve_instance(scope, node);
         let inputs = input_nodes(scope, node)
             .into_iter()
             .map(|input| {
