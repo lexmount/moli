@@ -228,7 +228,11 @@ pub(crate) fn event_source_retargets_on_access<'s>(
 ) -> bool {
     matches!(
         event_subclass_kind(scope, event),
-        Some(EventSubclassKind::CommandEvent | EventSubclassKind::ToggleEvent)
+        Some(
+            EventSubclassKind::CommandEvent
+                | EventSubclassKind::ToggleEvent
+                | EventSubclassKind::InterestEvent
+        )
     )
 }
 

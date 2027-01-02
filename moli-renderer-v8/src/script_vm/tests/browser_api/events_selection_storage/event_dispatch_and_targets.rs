@@ -2523,3 +2523,48 @@ fn selection_shadow_direction_and_composed_boundaries_follow_native_mutations() 
         ""
     );
 }
+
+#[test]
+fn interest_event_source_retargets_on_read_and_preserves_the_native_invoker() {
+    let mut vm = new_parsed_test_vm(
+        "https://interest-event-source.test/",
+        "<!doctype html><div id=host></div><div id=outside></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.getElementById('host');
+  const outside = document.getElementById('outside');
+  const root = host.attachShadow({mode: 'closed'});
+  const button = root.appendChild(document.createElement('button'));
+  const target = root.appendChild(document.createElement('p'));
+  const seen = [];
+  const read = e => seen.push(e.source === host ? 'host' : e.source === button ? 'button' : '?');
+  const event = new InterestEvent('test', {source: button});
+  target.addEventListener('test', read);
+  read(event);
+  target.dispatchEvent(event);
+  read(event);
+  document.body.append(button);
+  read(event);
+  root.append(button);
+  target.dispatchEvent(event);
+  read(event);
+
+  let saved;
+  button.interestForElement = outside;
+  outside.addEventListener('interest', e => {
+    saved = e;
+    button.remove();
+    read(e);
+  });
+  button.focus({focusVisible: true});
+  read(saved);
+  return seen.join('|');
+})()
+"#,
+        )
+        .expect("read synthetic and native interest sources across a closed shadow root");
+    assert_eq!(result, "host|button|host|button|button|host|host|host");
+}

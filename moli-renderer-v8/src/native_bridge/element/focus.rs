@@ -849,7 +849,11 @@ fn dispatch_interest_event_if_needed(
     event_type: &str,
 ) -> Option<DomHandle> {
     let target = interest_for_element_target(runtime_ptr, source_handle)?;
-    let source = node_wrapper_from_handle(scope, source_handle)?;
+    // Capture the invoker visible to the target before a listener can detach it.
+    let event_source = unsafe { &*runtime_ptr }
+        .dom_host()
+        .retarget(source_handle, Some(target));
+    let source = node_wrapper_from_handle(scope, event_source)?;
     let event = construct_interest_event(scope, event_type, source.into())?;
     let _ = dispatch_public_event(scope, runtime_ptr, target, event);
     Some(target)
