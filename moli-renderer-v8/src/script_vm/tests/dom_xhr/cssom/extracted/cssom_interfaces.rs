@@ -33,6 +33,36 @@ fn inline_style_accessors_check_their_namespace_before_following_put_forwards() 
 }
 
 #[test]
+fn inherit_fallback_rejects_trailing_top_level_tokens() {
+    let mut vm = new_parsed_test_vm(
+        "https://inherit-fallback.test/",
+        "<!doctype html><div></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const target = document.querySelector('div');
+  const style = target.style;
+  style.color = 'red';
+  for (const value of ['inherit(--x, rgb(1, 2, 3) {})', 'inherit(--x, red, blue)',
+                       'inherit(--x, {red} blue)', 'var(--x, inherit(--y, red {}))']) {
+    style.color = value;
+    if (style.color !== 'red' || CSS.supports('--test', value)) return value;
+  }
+  style.fontFamily = 'inherit(--x, {Arial, sans-serif})';
+  style.color = 'inherit(--x, var(--y, rgb(1, 2, 3)))';
+  const computed = getComputedStyle(target);
+  return [computed.fontFamily, computed.color, CSS.supports('color', 'var(--x, red {})'),
+          CSS.supports('font-family', 'var(--x, Arial, sans-serif)')].join('|');
+})()
+"#,
+        )
+        .expect("inherit() should accept braced lists and nested fallback tokens");
+    assert_eq!(result, "Arial, sans-serif|rgb(1, 2, 3)|true|true");
+}
+
+#[test]
 fn css_variable_specified_values_preserve_cssom_shorthand_boundaries() {
     let mut vm = new_storage_test_vm("https://css-var-cssom-specified.test/");
 
