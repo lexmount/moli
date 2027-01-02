@@ -80,6 +80,47 @@ fn typed_custom_functions_use_their_own_random_keys() {
 }
 
 #[test]
+fn custom_function_lengths_resolve_after_the_callers_font_and_line_height() {
+    let mut vm = new_parsed_test_vm(
+        "https://custom-function-font.test/",
+        r#"<!doctype html><style>
+          @property --length { syntax: "<length>"; inherits: false; initial-value: 3px }
+          @function --typed() returns <length> { result: calc(1em + 1lh); }
+          @function --raw() { result: 1em; }
+          @function --default(--x <length>: 2em) returns <length> { result: var(--x); }
+          body { font-size: 10px; line-height: 13px; }
+          #target { --length: --typed(); font-size: 20px; line-height: 32px; }
+        </style><div id="target"></div>"#,
+    );
+    let actual = vm
+        .eval(
+            r#"
+(() => {
+  const target = document.getElementById('target');
+  const style = target.style;
+  const computed = getComputedStyle(target);
+  const length = () => computed.getPropertyValue('--length').trim();
+  const values = [length()];
+  style.fontSize = '25px';
+  style.lineHeight = '41px';
+  values.push(length());
+  style.setProperty('--length', '--raw()');
+  values.push(length());
+  style.setProperty('--length', '--default()');
+  values.push(length());
+  style.fontSize = 'var(--length)';
+  values.push(length());
+  style.setProperty('--length', '--default(4px)');
+  values.push(length(), computed.fontSize);
+  return values.join('|');
+})()
+"#,
+        )
+        .expect("only used font-relative values should add dependencies to the calling property");
+    assert_eq!(actual, "52px|66px|25px|50px|3px|4px|4px");
+}
+
+#[test]
 fn computed_custom_function_arguments_preserve_css_tokens_and_scope() {
     let mut vm = new_parsed_test_vm(
         "https://custom-function-arguments.test/",
