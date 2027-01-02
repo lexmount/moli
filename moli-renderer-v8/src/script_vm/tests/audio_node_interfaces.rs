@@ -119,3 +119,30 @@ fn offline_gain_fan_out_reconnects_without_duplicate_edges() {
     .unwrap();
     assert_eq!(vm.eval_after_selected_page_tasks("result").unwrap(), "ok");
 }
+
+#[test]
+fn offline_mono_destination_sums_individual_stereo_downmixes() {
+    let mut vm = new_storage_test_vm("https://webaudio.test/");
+    vm.exec(
+        r#"
+        globalThis.renderResult = 'pending';
+        (async () => {
+            const ctx = new OfflineAudioContext(1, 257, 8192);
+            for (const [left, right] of [[1, -0.5], [0, 0.25]]) {
+              const source = ctx.createBufferSource();
+              source.buffer = ctx.createBuffer(2, ctx.length, ctx.sampleRate);
+              source.buffer.getChannelData(0).fill(left);
+              source.buffer.getChannelData(1).fill(right);
+              source.connect(ctx.destination);
+              source.start();
+            }
+            const result = await ctx.startRendering();
+            const samples = result.getChannelData(0);
+            return [samples[0], samples[128], samples[256]].join('|');
+        })().then(value => renderResult = value, error => renderResult = String(error));
+        "#,
+        None,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("renderResult").unwrap(), "0.375|0.375|0.375");
+}
