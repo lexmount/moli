@@ -1723,6 +1723,35 @@ fn inline_stylesheet_uses_direct_text_children() {
 }
 
 #[test]
+fn file_selector_button_states_round_trip_without_matching_the_input() {
+    let mut vm = new_parsed_test_vm(
+        "https://file-selector-states.test/",
+        "<!doctype html><style></style><input type=file>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const sheet = document.querySelector('style').sheet;
+  const input = document.querySelector('input');
+  for (const state of [':hover', ':active', ':focus', ':is(:hover)', ':focus-visible']) {
+    const selector = 'input::file-selector-button' + state;
+    const index = sheet.insertRule(selector + ' {}');
+    if (sheet.cssRules[index].selectorText !== selector ||
+        !CSS.supports('selector(' + selector + ')') ||
+        document.querySelector(selector) !== null || input.matches(selector)) {
+      return selector;
+    }
+  }
+  return CSS.supports('selector(input::file-selector-button:checked)');
+})()
+"#,
+        )
+        .expect("file selector button states should parse in CSSOM and DOM queries");
+    assert_eq!(result, "false");
+}
+
+#[test]
 fn css_stylesheet_exposes_escaped_namespace_attribute_selector_rules() {
     let mut vm = new_storage_test_vm("https://css-escaped-namespace-selector.test/");
 
