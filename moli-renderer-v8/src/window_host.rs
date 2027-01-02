@@ -198,19 +198,8 @@ pub(super) fn event_target_add_event_listener_callback<'s>(
     let passive = options
         .passive
         .unwrap_or_else(|| default_passive_value(host, target, event_type));
-    let callback = listener.callback();
-    let callback_relevant_context = listener.relevant_context();
-    let incumbent_context = listener.incumbent_context();
     let Some(callback_id) = host.register_target_event_listener(
-        scope,
-        target,
-        event_type,
-        callback,
-        callback_relevant_context,
-        incumbent_context,
-        capture,
-        once,
-        passive,
+        scope, target, event_type, listener, capture, once, passive,
     ) else {
         return;
     };

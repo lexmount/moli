@@ -122,14 +122,6 @@ impl<'s> SimpleObjectEventListenerInspectorSnapshot<'s> {
     }
 }
 
-struct SimpleObjectResolvedEventListener<'s> {
-    original: v8::Local<'s, v8::Value>,
-    callback: v8::Local<'s, v8::Object>,
-    relevant_context_anchor: v8::Local<'s, v8::Object>,
-    incumbent_context_anchor: v8::Local<'s, v8::Object>,
-    is_callable: bool,
-}
-
 impl<'s> SimpleObjectEventListenerSnapshot<'s> {
     fn current_in_registry(
         &self,
@@ -204,6 +196,9 @@ impl<'s> SimpleObjectEventListenerSnapshot<'s> {
     }
 }
 
+// Keep object-local registration out of the native DOM and Window callback.
+// It has its own argument conversion, listener storage and context lifetime.
+#[inline(never)]
 pub(super) fn simple_object_event_target_add_listener_for_target<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
@@ -217,9 +212,9 @@ pub(super) fn simple_object_event_target_add_listener_for_target<'s>(
     let Some(listener) = call.listener else {
         return;
     };
+    let listener = listener.resolve(scope);
     let mut buffer = [std::mem::MaybeUninit::uninit(); 64];
     let event_type = ListenerKey::new(scope, call.event_type, &mut buffer);
-    let listener = simple_object_event_listener_parts(scope, listener);
     simple_object_event_target_register_resolved_listener(
         scope,
         target,
@@ -250,7 +245,6 @@ pub(crate) fn simple_object_event_target_register_webidl_listener<'s>(
         return;
     };
     let listener = listener.local(scope);
-    let listener = simple_object_event_listener_parts(scope, listener);
     simple_object_event_target_register_resolved_listener(
         scope,
         target,
@@ -266,7 +260,7 @@ fn simple_object_event_target_register_resolved_listener<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     target: v8::Local<'s, v8::Object>,
     event_type: &(impl EventTypeKey + ?Sized),
-    listener: SimpleObjectResolvedEventListener<'s>,
+    listener: webidl::LocalWebIdlCallbackInterface<'s>,
     options: webidl::EventListenerOptions,
     signal: Option<ResolvedAbortSignal<'s>>,
     registry: SimpleEventListenerRegistry<'s>,
@@ -278,20 +272,29 @@ fn simple_object_event_target_register_resolved_listener<'s>(
     else {
         return;
     };
+    let callback = listener.callback();
+    let original = callback.into();
     let added = !simple_object_event_listener_array_contains_original(
         scope,
         listeners,
-        listener.original,
+        original,
         options.capture,
     );
     let added_entry = if added {
+        // Conversion already captured the callback and both contexts before
+        // the option getters ran. Only a new entry needs to retain them.
+        let (relevant, incumbent) = simple_callback_context_anchors_for_contexts(
+            scope,
+            listener.relevant_context(),
+            listener.incumbent_context(),
+        );
         let entry = simple_object_event_listener_entry_object(
             scope,
-            listener.original,
-            listener.callback,
-            listener.relevant_context_anchor,
-            listener.incumbent_context_anchor,
-            listener.is_callable,
+            original,
+            callback,
+            relevant,
+            incumbent,
+            listener.callable_at_conversion(),
             options.capture,
             options.once,
             options.passive.unwrap_or(false),
@@ -311,7 +314,7 @@ fn simple_object_event_target_register_resolved_listener<'s>(
             target,
             entry,
             event_type,
-            listener.original,
+            original,
             options.capture,
         )
     {
@@ -319,7 +322,7 @@ fn simple_object_event_target_register_resolved_listener<'s>(
             scope,
             registry,
             event_type,
-            listener.original,
+            original,
             options.capture,
         );
     }
@@ -884,24 +887,6 @@ fn remove_simple_object_event_type_order<'s>(
     );
 }
 
-fn simple_object_event_listener_parts<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    listener: webidl::LocalWebIdlCallbackInterface<'s>,
-) -> SimpleObjectResolvedEventListener<'s> {
-    let callback = listener.callback();
-    let relevant_context = listener.relevant_context();
-    let incumbent_context = listener.incumbent_context();
-    let (relevant_context_anchor, incumbent_context_anchor) =
-        simple_callback_context_anchors_for_contexts(scope, relevant_context, incumbent_context);
-    SimpleObjectResolvedEventListener {
-        original: callback.into(),
-        callback,
-        relevant_context_anchor,
-        incumbent_context_anchor,
-        is_callable: listener.callable_at_conversion(),
-    }
-}
-
 fn simple_callback_context_anchors<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     callback: v8::Local<'s, v8::Object>,
@@ -923,6 +908,10 @@ fn simple_callback_context_anchors_for_contexts<'s>(
         let scope = &mut v8::ContextScope::new(scope, relevant_context);
         v8::Object::new(scope)
     };
+    // The private slots only recover the creation context of each anchor.
+    if relevant_context == incumbent_context {
+        return (relevant_context_anchor, relevant_context_anchor);
+    }
     let incumbent_context_anchor = {
         let scope = &mut v8::ContextScope::new(scope, incumbent_context);
         v8::Object::new(scope)

@@ -688,11 +688,31 @@ impl<'s> WebIdlConverter<'s> for moli_webidl_callback::WebIdlCallbackFunction {
 /// A callback-interface argument used only as an identity key. This performs
 /// the same object conversion as an invocable callback, without capturing
 /// either realm. Do not use this type to retain or invoke a callback.
+#[derive(Clone, Copy)]
 pub struct CallbackInterfaceIdentity<'s>(v8::Local<'s, v8::Object>);
 
 impl<'s> CallbackInterfaceIdentity<'s> {
     pub fn callback(self) -> v8::Local<'s, v8::Object> {
         self.0
+    }
+
+    /// Capture the callback's realms before executing any further JavaScript.
+    pub fn capture(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+    ) -> moli_webidl_callback::LocalWebIdlCallbackInterface<'s> {
+        let callback = self.callback();
+        let current_context = scope.get_current_context();
+        let relevant_context = callback
+            .get_creation_context(scope)
+            .unwrap_or(current_context);
+        let incumbent_context = scope.get_incumbent_context().unwrap_or(current_context);
+
+        moli_webidl_callback::LocalWebIdlCallbackInterface::new(
+            callback,
+            relevant_context,
+            incumbent_context,
+        )
     }
 }
 
@@ -725,19 +745,7 @@ impl<'s> WebIdlConverter<'s> for moli_webidl_callback::LocalWebIdlCallbackInterf
         context: Context,
         options: &Self::Options,
     ) -> Result<Self, WebIdlError> {
-        let callback =
-            CallbackInterfaceIdentity::convert(scope, value, context, options)?.callback();
-        let current_context = scope.get_current_context();
-        let relevant_context = callback
-            .get_creation_context(scope)
-            .unwrap_or(current_context);
-        let incumbent_context = scope.get_incumbent_context().unwrap_or(current_context);
-
-        Ok(moli_webidl_callback::LocalWebIdlCallbackInterface::new(
-            callback,
-            relevant_context,
-            incumbent_context,
-        ))
+        Ok(CallbackInterfaceIdentity::convert(scope, value, context, options)?.capture(scope))
     }
 }
 

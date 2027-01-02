@@ -154,9 +154,7 @@ impl PageScriptHost {
         scope: &mut v8::PinScope<'s, '_>,
         target: crate::document_runtime::EventTargetHandle,
         event_type: &str,
-        callback: v8::Local<'s, v8::Object>,
-        relevant_context: v8::Local<'s, v8::Context>,
-        incumbent_context: v8::Local<'s, v8::Context>,
+        listener: crate::event_listener_args::ListenerArgument<'s>,
         capture: bool,
         once: bool,
         passive: bool,
@@ -166,6 +164,7 @@ impl PageScriptHost {
         {
             return None;
         }
+        let callback = listener.callback();
         if self
             .events
             .listener_callback_ids(target, event_type, capture)
@@ -174,8 +173,10 @@ impl PageScriptHost {
             return None;
         }
 
-        let callback_id =
-            self.register_event_callback(scope, callback, relevant_context, incumbent_context);
+        let listener = listener.resolve(scope);
+        let incumbent_context = listener.incumbent_context();
+        let retained = listener.root(scope);
+        let callback_id = self.register_webidl_event_callback(scope, retained);
         self.capture_event_callback_initiator(scope, callback_id);
         self.ensure_inline_handlers(target);
         let world = super::isolated_window_world_for_context(incumbent_context);

@@ -368,6 +368,58 @@ fn event_listener_conversion_keeps_the_original_object_through_reentry_and_gc() 
 }
 
 #[test]
+fn duplicate_listeners_keep_the_first_registration_after_option_reentry() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://listener-realms.test/");
+    vm.eval("document.body.innerHTML = '<iframe></iframe>'")
+        .unwrap();
+    vm.eval(
+        r#"(() => {
+          const child = document.querySelector('iframe').contentWindow;
+          for (const realm of [window, child]) {
+            for (const target of [new EventTarget(), document.createElement('div'), window]) {
+              const signal = new AbortController();
+              const calls = [];
+              const listener = new realm.Object();
+              listener.handleEvent = function(event) {
+                if (this !== listener || event.currentTarget !== target) throw Error('receiver');
+                calls.push(event.type);
+              };
+              const fire = () => target.dispatchEvent(new Event('test'));
+              target.addEventListener('test', listener, {
+                get capture() {
+                  child.EventTarget.prototype.addEventListener.call(target, 'test', listener);
+                  return false;
+                },
+                once: true,
+                signal: signal.signal
+              });
+              signal.abort();
+              fire();
+              fire();
+              target.removeEventListener('test', listener);
+              target.addEventListener('test', listener, {signal: signal.signal});
+              fire();
+              if (calls.join() !== 'test,test') throw Error('lost original registration');
+
+              // The options on the nested registration win even when the
+              // outer call ends after converting its second argument.
+              target.addEventListener({
+                toString() {
+                  target.addEventListener('test', listener, {once: true});
+                  return 'test';
+                }
+              }, listener);
+              fire();
+              fire();
+              if (calls.length !== 3) throw Error('changed the original once flag');
+            }
+          }
+        })()"#,
+    )
+    .unwrap();
+}
+
+#[test]
 fn removing_listeners_matches_the_object_even_if_options_revoke_it() {
     let mut vm = new_storage_page_task_executor_test_vm("https://listener-key.test/");
     vm.eval(

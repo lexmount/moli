@@ -108,8 +108,8 @@ pub(crate) fn parse_listener_args<'s, T: webidl::WebIdlArguments<'s>>(
 pub(crate) struct AddEventListenerArgs<'s> {
     #[webidl(required, name = "type", converter = "raw")]
     pub(crate) event_type: v8::Local<'s, v8::String>,
-    #[webidl(required, converter = "raw", nullable)]
-    pub(crate) listener: Option<webidl::LocalWebIdlCallbackInterface<'s>>,
+    #[webidl(required, with = add_event_listener_callback)]
+    pub(crate) listener: Option<ListenerArgument<'s>>,
     #[webidl(with = add_event_listener_options)]
     pub(crate) options: AddEventListenerOptions<'s>,
 }
@@ -123,6 +123,55 @@ pub(crate) struct RemoveEventListenerArgs<'s> {
     pub(crate) listener: Option<webidl::CallbackInterfaceIdentity<'s>>,
     #[webidl(with = webidl::event_listener_options)]
     pub(crate) options: webidl::EventListenerOptions,
+}
+
+// The two-argument call has no more author code between conversion and
+// native duplicate detection. With an options argument, capture both
+// realms and callability before even the first dictionary getter.
+#[derive(Clone, Copy)]
+pub(crate) enum ListenerArgument<'s> {
+    Identity(webidl::CallbackInterfaceIdentity<'s>),
+    Captured(webidl::LocalWebIdlCallbackInterface<'s>),
+}
+
+impl<'s> ListenerArgument<'s> {
+    pub(crate) fn callback(self) -> v8::Local<'s, v8::Object> {
+        match self {
+            Self::Identity(id) => id.callback(),
+            Self::Captured(listener) => listener.callback(),
+        }
+    }
+
+    pub(crate) fn resolve(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+    ) -> webidl::LocalWebIdlCallbackInterface<'s> {
+        match self {
+            Self::Identity(id) => id.capture(scope),
+            Self::Captured(listener) => listener,
+        }
+    }
+}
+
+fn add_event_listener_callback<'s>(
+    scope: &mut v8::PinScope<'s, '_>,
+    args: &v8::FunctionCallbackArguments<'s>,
+    index: i32,
+) -> Result<Option<ListenerArgument<'s>>, webidl::WebIdlError> {
+    let raw = args.get(index);
+    if raw.is_null_or_undefined() {
+        return Ok(None);
+    }
+    let id = webidl::convert::<webidl::CallbackInterfaceIdentity>(
+        scope,
+        raw,
+        webidl::Context::argument("EventTarget.addEventListener", 2),
+    )?;
+    Ok(Some(if args.length() == index + 1 {
+        ListenerArgument::Identity(id)
+    } else {
+        ListenerArgument::Captured(id.capture(scope))
+    }))
 }
 
 #[derive(Default)]
