@@ -675,3 +675,29 @@ fn child_registry_definitions_stay_with_the_owning_document() {
     ).unwrap();
     assert_eq!(result, "true|true|true|true");
 }
+
+#[test]
+fn custom_element_reactions_finish_before_attribute_callbacks_return() {
+    let mut vm = new_parsed_test_vm("https://custom-elements.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const calls = [];
+  customElements.define('x-ordered', class extends HTMLElement {
+    static observedAttributes = ['a','b'];
+    attributeChangedCallback(name) {
+      calls.push(name + ':start');
+      if (name === 'a') this.setAttribute('b', '2');
+      calls.push(name + ':end');
+    }
+  });
+  document.createElement('x-ordered').setAttribute('a','1');
+  calls.push('returned');
+  return calls.join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "a:start|b:start|b:end|a:end|returned");
+}
