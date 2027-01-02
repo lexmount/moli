@@ -869,9 +869,9 @@ fn dynamic_subtypes_preserve_their_identity_regardless_of_install_order() {
 }
 
 #[test]
-fn published_signatures_skip_field_reads_only_for_ordinary_installed_callbacks() {
+fn native_layouts_skip_field_reads_only_for_ordinary_signed_callbacks() {
     ensure_v8();
-    for (enabled, published) in [(false, true), (true, false), (true, true)] {
+    for (enabled, canonical) in [(false, true), (true, false), (true, true)] {
         let mut isolate = v8::Isolate::new(Default::default());
         v8::scope!(let scope, &mut isolate);
         let base = interfaces::Base::DESCRIPTOR;
@@ -883,8 +883,8 @@ fn published_signatures_skip_field_reads_only_for_ordinary_installed_callbacks()
         let owner = base.illegal_constructor_template(scope);
         let derived = child.illegal_constructor_template(scope);
         derived.inherit(owner);
-        let constructor = if published {
-            crate::WebApiConstructor::Initialized
+        let constructor = if canonical {
+            crate::WebApiConstructor::Canonical
         } else {
             crate::WebApiConstructor::Callback
         };
@@ -927,7 +927,7 @@ fn published_signatures_skip_field_reads_only_for_ordinary_installed_callbacks()
           })
         "#
         ));
-        assert_eq!(READ_IDS.get() == 0, enabled && published);
+        assert_eq!(READ_IDS.get() == 0, enabled && canonical);
         for call in [
             "obj.identify() === 'Sample'",
             "obj.excluded() === undefined",
@@ -940,17 +940,17 @@ fn published_signatures_skip_field_reads_only_for_ordinary_installed_callbacks()
 }
 
 #[test]
-fn only_a_matching_published_signature_closes_its_static_subtree() {
+fn only_a_matching_native_signature_closes_its_static_subtree() {
     ensure_v8();
-    for (published, install) in [(false, true), (true, false), (true, true)] {
+    for (canonical, install) in [(false, true), (true, false), (true, true)] {
         let mut isolate = v8::Isolate::new(Default::default());
         v8::scope!(let scope, &mut isolate);
         interfaces::CATALOG.install(scope, []).unwrap();
         crate::enable_web_api_signatures(scope);
         let base = interfaces::Base::DESCRIPTOR;
         let owner = base.illegal_constructor_template(scope);
-        let constructor = if published {
-            crate::WebApiConstructor::Initialized
+        let constructor = if canonical {
+            crate::WebApiConstructor::Canonical
         } else {
             crate::WebApiConstructor::Callback
         };
@@ -966,7 +966,7 @@ fn only_a_matching_published_signature_closes_its_static_subtree() {
             scope,
             [("NewRoot", None), ("Extension", Some("Sample"))],
         );
-        if published && install {
+        if canonical && install {
             assert!(result.is_err());
             // No partial declarations from the rejected batch.
             crate::register_web_api_interfaces(scope, [("NewRoot", Some("Other"))]).unwrap();
@@ -975,6 +975,72 @@ fn only_a_matching_published_signature_closes_its_static_subtree() {
             assert!(super::prototype_member_signature(scope, base, prototype).is_none());
         }
     }
+}
+
+#[test]
+fn a_reserved_type_field_keeps_the_initialization_check() {
+    ensure_v8();
+    let mut isolate = v8::Isolate::new(Default::default());
+    v8::scope!(let scope, &mut isolate);
+    interfaces::CATALOG.install(scope, []).unwrap();
+    crate::enable_web_api_signatures(scope);
+    let sample = interfaces::Sample::DESCRIPTOR;
+    let owner = sample.illegal_constructor_template(scope);
+    // A template which already reserves a field cannot use canonical
+    // identity. The installed adapter must follow the actual layout.
+    assert!(owner.instance_template(scope).set_internal_field_count(1));
+    register_web_api_constructor(scope, sample, crate::WebApiConstructor::Canonical(owner))
+        .unwrap();
+    let prototype = owner.prototype_template(scope);
+    let signature = super::prototype_member_signature(scope, sample, prototype).unwrap();
+    assert!(!signature.is_direct());
+    assert!(!signature.is_exact_factory());
+}
+
+#[test]
+fn a_direct_parent_rejects_a_late_child_with_a_reserved_type_field() {
+    ensure_v8();
+    let mut isolate = v8::Isolate::new(Default::default());
+    v8::scope!(let scope, &mut isolate);
+    interfaces::CATALOG.install(scope, []).unwrap();
+    crate::enable_web_api_signatures(scope);
+    let base = interfaces::Base::DESCRIPTOR;
+    let sample = interfaces::Sample::DESCRIPTOR;
+    let owner = base.illegal_constructor_template(scope);
+    register_web_api_constructor(scope, base, crate::WebApiConstructor::Canonical(owner)).unwrap();
+    let prototype = owner.prototype_template(scope);
+    assert!(
+        super::prototype_member_signature(scope, base, prototype)
+            .unwrap()
+            .is_direct()
+    );
+
+    let reserved = sample.illegal_constructor_template(scope);
+    reserved.inherit(owner);
+    let layout = reserved.instance_template(scope);
+    assert!(layout.set_internal_field_count(1));
+    // An explicit field prevents the binding from installing native identity.
+    // A direct signature on the parent cannot be replaced retrospectively.
+    assert!(
+        register_web_api_constructor(scope, sample, crate::WebApiConstructor::Canonical(reserved))
+            .is_err()
+    );
+    assert_eq!(layout.internal_field_count(), 1);
+
+    let replacement = sample.illegal_constructor_template(scope);
+    replacement.inherit(owner);
+    register_web_api_constructor(
+        scope,
+        sample,
+        crate::WebApiConstructor::Canonical(replacement),
+    )
+    .unwrap();
+    let child_prototype = replacement.prototype_template(scope);
+    assert!(
+        super::prototype_member_signature(scope, sample, child_prototype)
+            .unwrap()
+            .is_direct()
+    );
 }
 
 #[test]
@@ -993,23 +1059,23 @@ fn provisional_descendants_cannot_invalidate_a_direct_signature() {
         if child_first {
             register_web_api_constructor(scope, child, derived).unwrap();
         }
-        register_web_api_constructor(scope, base, crate::WebApiConstructor::Initialized(owner))
+        register_web_api_constructor(scope, base, crate::WebApiConstructor::Canonical(owner))
             .unwrap();
         let prototype = owner.prototype_template(scope);
         let signature = super::prototype_member_signature(scope, base, prototype).unwrap();
-        assert_eq!(signature.published, !child_first);
+        assert_eq!(signature.is_direct(), !child_first);
         if child_first {
             // A second installer must not promote an existing callback.
             register_web_api_constructor(
                 scope,
                 child,
-                crate::WebApiConstructor::Initialized(derived),
+                crate::WebApiConstructor::Canonical(derived),
             )
             .unwrap();
             assert!(
                 !super::prototype_member_signature(scope, base, prototype)
                     .unwrap()
-                    .published
+                    .is_direct()
             );
         } else {
             let layout = derived.instance_template(scope);
@@ -1019,7 +1085,7 @@ fn provisional_descendants_cannot_invalidate_a_direct_signature() {
             register_web_api_constructor(
                 scope,
                 child,
-                crate::WebApiConstructor::Initialized(derived),
+                crate::WebApiConstructor::Canonical(derived),
             )
             .unwrap();
         }

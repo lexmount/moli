@@ -275,7 +275,7 @@ fn install_property_accessors<'s, O: PropertyOwner>(
             css,
             0,
             match signature {
-                Some(member) if member.published => {
+                Some(member) if member.is_direct() => {
                     v8::FunctionTemplate::builder(style_named_property_getter_callback)
                         .signature(member.signature)
                 }
@@ -290,7 +290,7 @@ fn install_property_accessors<'s, O: PropertyOwner>(
             css,
             1,
             match signature {
-                Some(member) if member.published => {
+                Some(member) if member.is_direct() => {
                     v8::FunctionTemplate::builder(style_named_property_setter_callback)
                         .signature(member.signature)
                 }

@@ -315,8 +315,24 @@ fn signed_id<'s>(
 #[derive(Clone, Copy)]
 pub struct MemberSignature<'s> {
     pub signature: v8::Local<'s, v8::Signature>,
-    pub published: bool,
-    pub exact_factory: bool,
+    receiver: SignedReceiver,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SignedReceiver {
+    Guarded,
+    Native,
+    ExactFactory,
+}
+
+impl MemberSignature<'_> {
+    pub fn is_direct(self) -> bool {
+        self.receiver != SignedReceiver::Guarded
+    }
+
+    pub fn is_exact_factory(self) -> bool {
+        self.receiver == SignedReceiver::ExactFactory
+    }
 }
 
 pub(super) fn member_signature<'s>(
@@ -347,21 +363,26 @@ pub(super) fn member_signature<'s>(
         return None;
     }
     // Registration order must not affect the decision for mixed trees.
-    let published = constructors.published
+    let receiver = if constructors.has_native_identity()
         && constructors
             .descendants
             .iter()
-            .all(|&child| registry.constructors[child].published);
-    let signature = v8::Signature::new(scope, owner);
-    if published {
-        // The direct adapter cannot be revoked after V8 installs it. Freeze
-        // only this static subtree, without affecting guarded owners.
+            .all(|&child| registry.constructors[child].has_native_identity())
+    {
+        // V8 cannot revoke a direct adapter. Freeze only this subtree
+        // against later provisional constructors.
         constructors.sealed.set(true);
-    }
+        if constructors.identity == Identity::Template && end == id + 1 {
+            SignedReceiver::ExactFactory
+        } else {
+            SignedReceiver::Native
+        }
+    } else {
+        SignedReceiver::Guarded
+    };
     Some(MemberSignature {
-        signature,
-        published,
-        exact_factory: constructors.identity == Identity::Template && end == id + 1,
+        signature: v8::Signature::new(scope, owner),
+        receiver,
     })
 }
 
@@ -617,12 +638,19 @@ struct ConstructorTemplates {
     // unrelated one-field templates on ordinary Node and guarded receivers.
     single_payload: bool,
     sealed: Cell<bool>,
-    published: bool,
     identity: Identity,
     exact: Vec<v8::Global<v8::FunctionTemplate>>,
     // Index a derived constructor from its bases without retaining another
     // persistent V8 handle for every edge in the inheritance chain.
     descendants: Vec<usize>,
+}
+
+impl ConstructorTemplates {
+    // A single canonical template or a native reflector owns the identity.
+    // A field-backed constructor or an alias still needs a guarded adapter.
+    fn has_native_identity(&self) -> bool {
+        self.identity != Identity::TypeField && self.exact.len() == 1
+    }
 }
 
 // Static IDs index an immutable, process-wide prefix. Only additional types
@@ -846,7 +874,7 @@ pub fn register_web_api_interfaces<C>(
                 .is_some_and(|owner| owner.sealed.get())
             {
                 return Err(BindError::new(format!(
-                    "cannot add `{name}` below a published receiver signature"
+                    "cannot add `{name}` below a direct receiver signature"
                 )));
             }
             base = types.entry(id).and_then(|entry| entry.parent);
@@ -1077,14 +1105,13 @@ impl WebApiPayload {
 pub enum WebApiConstructor<'s> {
     /// Wait for the type field to be committed after a successful callback.
     Callback(v8::Local<'s, v8::FunctionTemplate>),
-    /// The host controls all allocations, including aliases and factory
-    /// results. It must never expose a provisional receiver, even on failure.
-    Initialized(v8::Local<'s, v8::FunctionTemplate>),
     /// A native reflector allocated by [`WebApiObjectTemplate`]. Its only
-    /// field stores the host handle.
+    /// field stores the host handle. Install the handle or a detached
+    /// marker before exposing this object, including on failure.
     Handle(v8::Local<'s, v8::FunctionTemplate>),
     /// Every result has its own canonical native template, including
-    /// derived and factory-created objects. No identity refinements.
+    /// derived and factory-created objects. Never expose a provisional
+    /// receiver, even on failure. Use a callback for type refinements.
     Canonical(v8::Local<'s, v8::FunctionTemplate>),
 }
 
@@ -1097,10 +1124,9 @@ impl<'s> From<v8::Local<'s, v8::FunctionTemplate>> for WebApiConstructor<'s> {
 impl<'s> WebApiConstructor<'s> {
     pub fn template(self) -> v8::Local<'s, v8::FunctionTemplate> {
         match self {
-            Self::Callback(template)
-            | Self::Initialized(template)
-            | Self::Handle(template)
-            | Self::Canonical(template) => template,
+            Self::Callback(template) | Self::Handle(template) | Self::Canonical(template) => {
+                template
+            }
         }
     }
 }
@@ -1115,7 +1141,6 @@ pub fn register_web_api_constructor<'s>(
 ) -> Result<(), BindError> {
     let constructor = constructor.into();
     let template = constructor.template();
-    let published = !matches!(constructor, WebApiConstructor::Callback(_));
     interface.register(scope)?;
     let registry = registry(scope);
     let mut registry = registry.borrow_mut();
@@ -1132,21 +1157,6 @@ pub fn register_web_api_constructor<'s>(
         return Ok(());
     }
 
-    // A parent can be materialized before its static children. Once its
-    // direct adapter is installed, it cannot be replaced. Refuse a later
-    // provisional receiver before changing its layout or the registry.
-    if !published {
-        let mut current = Some(id);
-        while let Some(base) = current {
-            if registry.constructors[base].sealed.get() {
-                return Err(BindError::new(format!(
-                    "cannot expose an uninitialized `{}` below a published receiver signature",
-                    interface.name()
-                )));
-            }
-            current = registry.types.entry(base).and_then(|entry| entry.parent);
-        }
-    }
     let instance = template.instance_template(scope);
     let identity = if matches!(constructor, WebApiConstructor::Handle(_)) {
         if instance.internal_field_count() > 1
@@ -1192,12 +1202,26 @@ pub fn register_web_api_constructor<'s>(
     } else {
         Identity::TypeField
     };
+    // A direct adapter cannot be replaced. Check the actual layout before
+    // reserving a field or recording a new template. A canonical request
+    // can also fall back to a field if the layout is already occupied.
+    if identity == Identity::TypeField {
+        let mut current = Some(id);
+        while let Some(base) = current {
+            if registry.constructors[base].sealed.get() {
+                return Err(BindError::new(format!(
+                    "cannot register a field-backed `{}` below a direct receiver signature",
+                    interface.name()
+                )));
+            }
+            current = registry.types.entry(base).and_then(|entry| entry.parent);
+        }
+    }
     if identity != Identity::Template && instance.internal_field_count() == 0 {
         assert!(instance.set_internal_field_count(1));
     }
     let owner = &mut registry.constructors[id];
     let exact = &mut owner.exact;
-    owner.published = published && (exact.is_empty() || owner.published);
     if exact.is_empty() {
         owner.identity = identity;
     }

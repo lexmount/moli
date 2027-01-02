@@ -339,13 +339,13 @@ fn receiver_adapters_follow_the_constructor_graph_without_building_descendants()
         let prototype = template.prototype_template(scope);
         let descriptor = crate::web_api_interfaces::descriptor(owner).unwrap();
         let member = prototype_member_signature(scope, descriptor, prototype).unwrap();
-        assert!(member.published, "{profile:?} {owner}");
+        assert!(member.is_direct(), "{profile:?} {owner}");
         assert_eq!(registry.build_count(child), 0);
         registry.get_or_build_template(scope, child).unwrap();
         assert!(
             prototype_member_signature(scope, descriptor, prototype)
                 .unwrap()
-                .published
+                .is_direct()
         );
     }
 }
@@ -633,6 +633,44 @@ fn canonical_layouts_do_not_force_lazy_descendant_construction() {
             "{parent}"
         );
     }
+}
+
+#[test]
+fn exposed_interfaces_support_direct_signatures_after_all_descendants_are_registered() {
+    fn check(scope: &mut v8::PinScope<'_, '_>, realm: super::RealmKind) {
+        use moli_webapi_declare::__private::prototype_member_signature;
+
+        let registry = super::ExposedInterfaceTemplateRegistry::current(scope).unwrap();
+        let supported = registry
+            .metadata_entries()
+            .iter()
+            .filter(|entry| registry.supports_interface(entry.id));
+        // Finish the entire graph before asking for a signature. Checking
+        // just the eager subset can miss a guarded descendant or an alias.
+        for entry in supported.clone() {
+            v8::scope!(let inner, scope);
+            registry.get_or_build_template(inner, entry.id).unwrap();
+        }
+        for entry in supported {
+            v8::scope!(let inner, scope);
+            let template = registry.ready_template(inner, entry.id).unwrap();
+            let descriptor = crate::web_api_interfaces::descriptor(entry.name).unwrap();
+            let prototype = template.prototype_template(inner);
+            assert!(
+                prototype_member_signature(inner, descriptor, prototype)
+                    .is_some_and(|member| member.is_direct()),
+                "{realm:?} {}",
+                entry.name,
+            );
+        }
+    }
+    in_each_worker(check);
+    let mut isolate = v8::Isolate::new(Default::default());
+    v8::scope!(let scope, &mut isolate);
+    let _assets = crate::context_bootstrap::ContextBootstrapAssets::build(scope).unwrap();
+    let context = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, context);
+    check(scope, super::RealmKind::Window);
 }
 
 #[test]
