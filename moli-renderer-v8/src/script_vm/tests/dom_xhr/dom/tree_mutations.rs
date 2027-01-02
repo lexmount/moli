@@ -2016,3 +2016,30 @@ fn adjacent_html_uses_the_table_row_parent_for_sibling_cells() {
         .unwrap();
     assert_eq!(result, "TD:left|TH:middle|TD:right");
 }
+
+#[test]
+fn mutation_record_previous_and_next_sibling_survive_later_edits() {
+    let mut vm = new_parsed_test_vm(
+        "https://dom.test/",
+        "<!doctype html><body><div><i></i><b></b><u></u></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector('div');
+  const [a, b, c] = host.children;
+  const observer = new MutationObserver(() => {});
+  observer.observe(host, {childList:true});
+  b.remove();
+  c.remove();
+  const records = observer.takeRecords();
+  const first = records[0];
+  return [first.previousSibling === a, first.nextSibling === c, first.removedNodes[0] === b,
+          first.removedNodes === first.removedNodes, records.length].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true|true|true|true|2");
+}
