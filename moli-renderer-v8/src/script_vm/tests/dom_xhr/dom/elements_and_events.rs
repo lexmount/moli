@@ -597,3 +597,29 @@ fn link_rel_list_is_live_across_attribute_replacement() {
         .unwrap();
     assert_eq!(result, "next prev|true|true|author");
 }
+
+#[test]
+fn abort_listener_removal_applies_to_the_current_dispatch() {
+    let mut vm = new_parsed_test_vm("https://events.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const controller = new AbortController();
+  const signal = controller.signal;
+  const log = [];
+  const later = () => log.push('late');
+  signal.addEventListener('abort', () => {
+    log.push('first:' + signal.reason);
+    signal.removeEventListener('abort', later);
+    controller.abort('second');
+  }, {once:true});
+  signal.addEventListener('abort', later);
+  controller.abort('reason');
+  return [...log, signal.aborted, signal.reason].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "first:reason|true|reason");
+}
