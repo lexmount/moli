@@ -5869,3 +5869,26 @@ fn writable_stream_private_queues_and_abort_records_ignore_inherited_setters() {
     .unwrap();
     assert_eq!(vm.eval("result").unwrap(), "ab!ab!:0");
 }
+
+#[test]
+fn piping_disturbs_a_response_before_the_first_pull() {
+    let mut vm = new_parsed_test_vm("https://streams.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const response = new Response('value');
+  const reader = response.body.getReader();
+  const log = [response.bodyUsed];
+  reader.releaseLock();
+  log.push(response.bodyUsed);
+  response.body.pipeTo(new WritableStream());
+  log.push(response.bodyUsed, response.body.locked);
+  try { response.clone(); } catch (e) { log.push(e.name); }
+  return log.join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "false|false|true|true|TypeError");
+}
