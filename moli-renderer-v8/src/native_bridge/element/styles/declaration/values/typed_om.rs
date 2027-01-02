@@ -1,4 +1,5 @@
-use style::properties::{ComputedValues, PropertyId};
+use style::moli_declaration_block::OpaqueValue;
+use style::properties::{ComputedValues, LonghandId, PropertyId};
 
 use super::{
     ComputedStyleRead, StyloComputedStyleSnapshot, computed_style_applies_with_observation,
@@ -84,6 +85,13 @@ fn sampled_typed_values<V: StyleMapValues>(
             }
         }
         PropertyId::NonCustom(id) => match id.longhand_or_shorthand() {
+            // The computed value has two axes even when both serialize
+            // as a single keyword. Keep specified keywords typed.
+            Ok(longhand @ LonghandId::ScrollSnapAlign) => {
+                let _ = values.visit_computed_items(longhand, &mut |item| {
+                    items.accept(StyleMapValue::Opaque(OpaqueValue::text(item.css_text())))
+                });
+            }
             Ok(longhand) => {
                 let _ =
                     values.visit_computed_style_values(longhand, &mut |item| items.accept(item));
