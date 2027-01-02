@@ -31,7 +31,7 @@ Preserve the client's existing API where Moli supports it.
    `%LOCALAPPDATA%\Moli\bin\moli.exe` on Windows when it is not yet on `PATH`.
 2. Start `moli serve` on the default loopback endpoint
    `http://127.0.0.1:9222`.
-3. Add `--layout` when the workflow needs real element geometry, coordinate
+3. Add `--lazy` when the workflow needs real element geometry, coordinate
    input, screenshots, PDFs, or screencasts. Add `--resource` only when all
    optional visual/media resources are required.
 4. Probe `/json/version` before connecting the client.

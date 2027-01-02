@@ -17,7 +17,7 @@ moli fetch --timeout-ms 10000 --wait done --dump markdown "$SEARCH_URL"
 
 Keep stdout, stderr, and exit status separate for each job. An outer
 `timeout 15s` can bound the process, allowing startup and cleanup around the
-10-second request timeout. Continue other jobs when one fails. For readiness
+10-second readiness timeout. Continue other jobs when one fails. For readiness
 failures or empty output, try `--wait domcontentloaded`; for page shells,
 inspect `--dump html`. On a CAPTCHA or access block, queue another engine with
 Moli. Toutiao's `snssdk143` shell can need the same readiness change. Persistent
@@ -51,7 +51,7 @@ For a requested Bing screenshot, this tested recipe uses a longer timeout
 for rendering:
 
 ```bash
-moli fetch --timeout-ms 60000 --delay-ms 30000 --layout --resource \
+moli fetch --timeout-ms 60000 --delay-ms 30000 --lazy --resource \
   --dump screenshot_full "$SEARCH_URL" > bing-results.png
 ```
 

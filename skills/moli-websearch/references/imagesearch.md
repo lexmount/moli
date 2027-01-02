@@ -24,7 +24,7 @@ once as the `ENC` query value; each command is one job:
 moli fetch --timeout-ms 10000 --wait done --dump markdown "$SEARCH_URL"
 ```
 
-An outer `timeout 15s` allows startup and cleanup around the 10-second request
+An outer `timeout 15s` allows startup and cleanup around the 10-second readiness
 timeout. If only an empty image and “No matching results” appear, check image
 retrieval before treating it as an index miss; Wikimedia hotlinks failed in
 the recorded tests.

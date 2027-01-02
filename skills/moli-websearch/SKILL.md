@@ -61,7 +61,7 @@ with network and session. Encode the query as `Q` or the public image URL as
 | Baidu | Local file: [auto-upload and hydrated cards](references/cdp-driver.md#browser-uploads). |
 | SauceNAO | Public URL through the [homepage form](references/cdp-driver.md#browser-uploads). |
 
-Use a 10-second request timeout (`--timeout-ms 10000`) by default for searches
+Use a 10-second readiness timeout (`--timeout-ms 10000`) by default for searches
 and source fetches. Extend it only for explicit upload/rendering waits.
 Dispatch the selected jobs concurrently:
 
@@ -99,8 +99,8 @@ Use `--wait domcontentloaded` for Toutiao, Sogou Weixin, and Naver.
    languages, inputs, or indexes, or when a route fails. Follow the
    [parallel execution rules](#parallel-execution) throughout.
 4. Read results as Markdown, inspect HTML for empty page shells, and use JSON
-   for API responses. Enable layout for interactive uploads or screenshots;
-   save binary captures to files.
+   for API responses. Use `--lazy` for interactive uploads or screenshots.
+   Save binary captures to files.
 5. Fetch supporting source pages concurrently with
    `moli fetch --timeout-ms 10000 --dump markdown`, verify coverage of each
    subquestion, then cite sources beside claims. Report useful engines,
