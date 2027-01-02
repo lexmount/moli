@@ -2258,6 +2258,11 @@ fn processing_instruction_constructor_uses_the_callee_document_and_native_node()
     const PI = win.ProcessingInstruction;
     if (PI.length !== 1 || new PI('x').data !== '' || new PI('x', undefined).data !== '' ||
         new PI('x', null).data !== 'null') return 'arguments';
+    for (const data of ['x\ud800y', '\udfff', 'a\ud83d\ude03b']) {
+      const node = new PI('x', data);
+      if (node.data !== data || node.length !== data.length || node.nodeValue !== data)
+        return 'changed processing instruction data';
+    }
     for (const op of [() => PI('target'), () => new PI(), () => new PI(Symbol())]) {
       try { op(); return 'missing TypeError'; }
       catch (e) { if (!(e instanceof win.TypeError)) return 'wrong TypeError'; }
