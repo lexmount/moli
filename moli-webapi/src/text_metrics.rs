@@ -1,15 +1,17 @@
 use crate::interfaces as web_api_interfaces;
-use moli_webapi_declare::{BindError, WebApiFunctionTemplate, WebApiObject, WebApiSnapshot};
+use moli_webapi_declare::{
+    BindError, WebApiFunctionTemplate, WebApiObject, WebApiPayload, WebApiSnapshot,
+};
 
 const TEXT_METRICS_WIDTH_SLOT: &str = "__moliTextMetricsWidth";
 const TEXT_METRICS_ASCENT_SLOT: &str = "__moliTextMetricsActualBoundingBoxAscent";
 const TEXT_METRICS_DESCENT_SLOT: &str = "__moliTextMetricsActualBoundingBoxDescent";
 
-// The interface ID occupies field zero. Each measurement owns its snapshot.
-const WIDTH: usize = 1;
-const ASCENT: usize = 2;
-const DESCENT: usize = 3;
-const FIELD_COUNT: usize = DESCENT + 1;
+// Measurements are relative to the start of the snapshot block.
+const WIDTH: usize = 0;
+const ASCENT: usize = 1;
+const DESCENT: usize = 2;
+const PAYLOAD: WebApiPayload = WebApiPayload::new(DESCENT + 1);
 
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::TextMetrics)]
@@ -31,13 +33,15 @@ impl CanvasTextMetricsDeclaration {
     ) -> Result<v8::Local<'s, v8::Object>, BindError> {
         let interface = web_api_interfaces::TextMetrics::DESCRIPTOR;
         let (object, _) = interface.allocate(scope, true)?;
-        if object.internal_field_count() == FIELD_COUNT {
+        if let Some(offset) = PAYLOAD.offset(object) {
             for (index, value) in [
                 (WIDTH, self.width),
                 (ASCENT, self.actual_bounding_box_ascent),
                 (DESCENT, self.actual_bounding_box_descent),
             ] {
-                object.set_internal_field(index, v8::Number::new(scope, value).into());
+                assert!(
+                    object.set_internal_field(index + offset, v8::Number::new(scope, value).into())
+                );
             }
             interface.initialize(scope, object)?;
         } else {
@@ -47,17 +51,20 @@ impl CanvasTextMetricsDeclaration {
     }
 }
 
-const WIDTH_VALUE: WebApiSnapshot = WebApiSnapshot::Field {
+const WIDTH_VALUE: WebApiSnapshot = WebApiSnapshot::PayloadField {
+    layout: PAYLOAD,
     index: WIDTH,
     slot: TEXT_METRICS_WIDTH_SLOT,
     property: "TextMetrics.width",
 };
-const ASCENT_VALUE: WebApiSnapshot = WebApiSnapshot::Field {
+const ASCENT_VALUE: WebApiSnapshot = WebApiSnapshot::PayloadField {
+    layout: PAYLOAD,
     index: ASCENT,
     slot: TEXT_METRICS_ASCENT_SLOT,
     property: "TextMetrics.actualBoundingBoxAscent",
 };
-const DESCENT_VALUE: WebApiSnapshot = WebApiSnapshot::Field {
+const DESCENT_VALUE: WebApiSnapshot = WebApiSnapshot::PayloadField {
+    layout: PAYLOAD,
     index: DESCENT,
     slot: TEXT_METRICS_DESCENT_SLOT,
     property: "TextMetrics.actualBoundingBoxDescent",
@@ -78,11 +85,9 @@ pub fn install_text_metrics_template_bindings<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     template: v8::Local<'s, v8::FunctionTemplate>,
 ) {
-    assert!(
-        template
-            .instance_template(scope)
-            .set_internal_field_count(FIELD_COUNT)
-    );
+    PAYLOAD
+        .install(scope, web_api_interfaces::TextMetrics::DESCRIPTOR, template)
+        .expect("text metrics payload");
     TextMetricsPrototypeDeclaration::initialize_prototype_template(
         scope,
         template.prototype_template(scope),

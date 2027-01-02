@@ -170,28 +170,28 @@ struct DomPointPrototypeAccessorsDeclaration {
     #[webapi(
         accessor_property,
         getter = dom_point_getter_callback::<0>,
-        resolved_setter = dom_point_setter_callback::<0>,
+        setter = dom_point_setter_callback::<0>,
         enumerable
     )]
     x: (),
     #[webapi(
         accessor_property,
         getter = dom_point_getter_callback::<1>,
-        resolved_setter = dom_point_setter_callback::<1>,
+        setter = dom_point_setter_callback::<1>,
         enumerable
     )]
     y: (),
     #[webapi(
         accessor_property,
         getter = dom_point_getter_callback::<2>,
-        resolved_setter = dom_point_setter_callback::<2>,
+        setter = dom_point_setter_callback::<2>,
         enumerable
     )]
     z: (),
     #[webapi(
         accessor_property,
         getter = dom_point_getter_callback::<3>,
-        resolved_setter = dom_point_setter_callback::<3>,
+        setter = dom_point_setter_callback::<3>,
         enumerable
     )]
     w: (),
@@ -588,7 +588,7 @@ pub fn dom_point_constructor_callback<'s>(
     let Some(init) = dom_point_constructor_init(scope, &args, "DOMPoint") else {
         return;
     };
-    // The constructor adapter commits the native identity after success.
+    // Keep the receiver private until every coordinate has been converted.
     init.initialize_snapshot(scope, args.this())
         .expect("DOMPoint state");
     rv.set(args.this().into());
@@ -609,7 +609,7 @@ pub fn dom_point_readonly_constructor_callback<'s>(
     let Some(init) = dom_point_constructor_init(scope, &args, "DOMPointReadOnly") else {
         return;
     };
-    // The constructor adapter commits the native identity after success.
+    // Keep the receiver private until every coordinate has been converted.
     init.initialize_snapshot(scope, args.this())
         .expect("DOMPointReadOnly state");
     rv.set(args.this().into());
@@ -778,7 +778,8 @@ pub fn dom_point_clone_data<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<(bool, [f64; 4])> {
-    let instance = WebApiInstance::from_object(scope, object)?;
+    let instance =
+        web_api_interfaces::DOMPointReadOnly::DESCRIPTOR.resolve_instance(scope, object)?;
     dom_point_clone_data_from_instance(scope, instance)
 }
 
@@ -957,11 +958,10 @@ fn dom_point_getter_callback<'s, const INDEX: usize>(
 
 fn dom_point_setter_callback<'s, const INDEX: usize>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let point = instance.target();
+    let point = args.this();
     let context = webidl::Context::member("DOMPoint", PointCoordinate::<INDEX>::NAME);
     let value = if is_svg_point(scope, point) {
         match webidl::convert::<webidl::Double>(scope, args.get(0), context) {
@@ -1343,7 +1343,8 @@ pub fn dom_matrix_clone_data<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<(bool, bool, [f64; DOM_MATRIX_COMPONENT_COUNT])> {
-    let instance = WebApiInstance::from_object(scope, object)?;
+    let instance =
+        web_api_interfaces::DOMMatrixReadOnly::DESCRIPTOR.resolve_instance(scope, object)?;
     dom_matrix_clone_data_from_instance(scope, instance)
 }
 

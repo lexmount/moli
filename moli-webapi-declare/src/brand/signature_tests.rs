@@ -1342,3 +1342,90 @@ fn fieldless_families_resolve_the_most_derived_template_even_after_a_base_lookup
         }
     }
 }
+
+#[test]
+fn numeric_payloads_never_alias_an_interface_id_or_accept_rebranding() {
+    ensure_v8();
+    for signed in [false, true] {
+        let mut isolate = v8::Isolate::new(Default::default());
+        v8::scope!(let scope, &mut isolate);
+        interfaces::CATALOG.install(scope, []).unwrap();
+        if signed {
+            crate::enable_web_api_signatures(scope);
+        }
+        let base = interfaces::Base::DESCRIPTOR;
+        let sample = interfaces::Sample::DESCRIPTOR;
+        let sibling = interfaces::Sibling::DESCRIPTOR;
+        let parent = base.illegal_constructor_template(scope);
+        let child = sample.illegal_constructor_template(scope);
+        let other = sibling.illegal_constructor_template(scope);
+        child.inherit(parent);
+        other.inherit(parent);
+        register_web_api_constructor(scope, base, parent).unwrap();
+        let layout = crate::WebApiPayload::new(2);
+        for (interface, template) in [(sample, child), (sibling, other)] {
+            crate::register_web_api_constructor(
+                scope,
+                interface,
+                crate::WebApiConstructor::Canonical(template),
+            )
+            .unwrap();
+            layout.install(scope, interface, template).unwrap();
+        }
+        layout.install(scope, sample, child).unwrap();
+        assert!(layout.install(scope, sibling, child).is_err());
+        assert!(layout.install(scope, sample, parent).is_err());
+        assert!(
+            crate::WebApiPayload::new(3)
+                .install(scope, sample, child)
+                .is_err()
+        );
+        let prototype = parent.prototype_template(scope);
+        Batch::initialize_prototype_template(scope, prototype);
+        let context = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let template = child.instance_template(scope);
+        let factory = crate::WebApiObjectTemplate::new(v8::Global::new(scope, template), sample);
+        let wrong = crate::WebApiObjectTemplate::new(v8::Global::new(scope, template), sibling);
+        assert!(wrong.new_instance(scope).is_err());
+        let shell = crate::web_api_object(scope);
+        assert_eq!(layout.offset(shell), None);
+        for descriptor in [base, sibling, sample] {
+            let object = factory.new_instance(scope).unwrap();
+            assert_eq!(object.internal_field_count(), 2);
+            assert_eq!(layout.offset(object), Some(0));
+            let field = descriptor.static_identity().unwrap().1 as u32;
+            let numeric = v8::Integer::new_from_unsigned(scope, field);
+            assert!(object.set_internal_field(0, numeric.into()));
+            READ_IDS.set(0);
+            assert!(base.is_instance(scope, object));
+            assert!(sample.is_instance(scope, object));
+            assert!(!sibling.is_instance(scope, object));
+            assert_eq!(
+                crate::web_api_object_type(scope, object).unwrap().name(),
+                "Sample"
+            );
+            base.initialize(scope, object).unwrap();
+            sample.initialize(scope, object).unwrap();
+            assert!(sibling.initialize(scope, object).is_err());
+            let global = context.global(scope);
+            global
+                .set(scope, v8str(scope, "obj").into(), object.into())
+                .unwrap();
+            assert!(eval(
+                scope,
+                "obj.identify() === 'Sample' && obj.regular() === undefined"
+            ));
+            assert_eq!(READ_IDS.get(), 0);
+            let stored = object.get_internal_field(scope, 0).unwrap();
+            assert_eq!(
+                v8::Local::<v8::Uint32>::try_from(
+                    v8::Local::<v8::Value>::try_from(stored).unwrap()
+                )
+                .unwrap()
+                .value(),
+                field
+            );
+        }
+    }
+}

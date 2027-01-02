@@ -584,6 +584,15 @@ fn canonical_layouts_do_not_force_lazy_descendant_construction() {
     v8::scope!(let scope, &mut isolate);
     let _assets = crate::context_bootstrap::ContextBootstrapAssets::build(scope).unwrap();
     let registry = super::ExposedInterfaceTemplateRegistry::current(scope).unwrap();
+    for (name, width) in [("DOMRect", 4), ("DOMRectReadOnly", 4), ("TextMetrics", 3)] {
+        let id = registry.id_by_name(name).unwrap();
+        let template = registry.get_or_build_template(scope, id).unwrap();
+        assert_eq!(
+            template.instance_template(scope).internal_field_count(),
+            width,
+            "{name}"
+        );
+    }
     for (parent, child, count) in [
         ("IDBCursor", "IDBCursorWithValue", 0),
         ("IDBRequest", "IDBOpenDBRequest", 0),
