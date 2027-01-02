@@ -44,3 +44,27 @@ fn computed_map_tracks_registration_changes_and_keeps_unparsed_snapshots() {
         })()
     "#).unwrap(), "ok");
 }
+
+#[test]
+fn cyclic_custom_properties_recover_after_one_edge_is_replaced() {
+    let mut vm = new_parsed_test_vm(
+        "https://css.test/",
+        r#"<!doctype html><body><div style="--a:var(--b);--b:var(--a);padding-left:var(--a,11px)"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const node = document.querySelector('div');
+  const style = getComputedStyle(node);
+  const result = [style.paddingLeft];
+  node.style.setProperty('--b', '7px');
+  result.push(style.paddingLeft);
+  node.style.setProperty('--b', 'var(--a)');
+  return [...result, style.paddingLeft].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "11px|7px|11px");
+}

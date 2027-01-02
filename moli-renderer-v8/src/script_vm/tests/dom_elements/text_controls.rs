@@ -3071,3 +3071,53 @@ fn selection_conversion_that_blurs_a_control_preserves_the_new_focus() {
     ).unwrap();
     assert_eq!(result, "true|0|4|1");
 }
+
+#[test]
+fn range_realigns_to_step_base_when_bounds_change() {
+    let mut vm = new_parsed_test_vm(
+        "https://forms.test/",
+        "<!doctype html><body><input type=range min=0 max=10 step=2 value=5>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const input = document.querySelector('input');
+  const initial = input.value;
+  input.min = '1';
+  const shifted = input.value;
+  input.max = '6';
+  return [initial, shifted, input.value, input.validity.stepMismatch].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "6|7|5|false");
+}
+
+#[test]
+fn email_multiple_changes_remove_only_boundary_spaces() {
+    let mut vm = new_parsed_test_vm(
+        "https://forms.test/",
+        "<!doctype html><body><input type=email>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const input = document.querySelector('input');
+  input.value = '  a@x.test, b@y.test  ';
+  const before = [input.value, input.validity.typeMismatch];
+  input.multiple = true;
+  const during = [input.value, input.validity.typeMismatch];
+  input.multiple = false;
+  return [...before, ...during, input.validity.typeMismatch].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(
+        result,
+        "a@x.test, b@y.test|true|a@x.test,b@y.test|false|true"
+    );
+}

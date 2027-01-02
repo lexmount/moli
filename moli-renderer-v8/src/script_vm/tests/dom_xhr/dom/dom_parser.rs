@@ -712,3 +712,44 @@ fn adopted_noscript_fragment_contexts_use_their_current_document() {
     ).unwrap();
     assert_eq!(result, "3|1|B|text|3");
 }
+
+#[test]
+fn cloned_xml_document_owns_its_doctype_and_document_element() {
+    let mut vm = new_parsed_test_vm("https://dom.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const doc = new DOMParser().parseFromString('<!DOCTYPE book><book>old</book>', 'application/xml');
+  const copy = doc.cloneNode(true);
+  copy.documentElement.textContent = 'new';
+  return [copy.contentType === doc.contentType, copy.URL === doc.URL,
+          copy.doctype.ownerDocument === copy, copy.documentElement.ownerDocument === copy,
+          doc.documentElement.textContent].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true|true|true|true|old");
+}
+
+#[test]
+fn serializer_keeps_distinct_namespaces_when_prefixes_collide() {
+    let mut vm = new_parsed_test_vm("https://domparser.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const doc = document.implementation.createDocument('urn:a', 'p:root');
+  doc.documentElement.setAttributeNS('urn:a', 'p:first', 'one');
+  doc.documentElement.setAttributeNS('urn:b', 'p:second', 'two');
+  const xml = new XMLSerializer().serializeToString(doc);
+  const root = new DOMParser().parseFromString(xml, 'application/xml').documentElement;
+  return [root.getAttributeNS('urn:a', 'first'), root.getAttributeNS('urn:b', 'second'),
+          root.namespaceURI].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "one|two|urn:a");
+}

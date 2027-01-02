@@ -229,3 +229,23 @@ fn svg_geometric_fill_uses_the_cascade_and_ignores_visual_paint() {
         "true"
     );
 }
+
+#[test]
+fn path_length_preserves_the_prefix_before_a_trailing_decimal() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg.test/",
+        r#"<!doctype html><body><svg><path d="M0 0 L3 4 L7. 8"/></svg>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const path = document.querySelector('path');
+  const end = path.getPointAtLength(100);
+  return [path.getTotalLength(), end.x, end.y].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "5|3|4");
+}

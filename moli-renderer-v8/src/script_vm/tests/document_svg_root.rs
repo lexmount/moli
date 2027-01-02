@@ -124,3 +124,25 @@ fn svg_document_root_preserves_identity_across_realms() {
 
 #[path = "svg_animated_number.rs"]
 mod svg_animated_number;
+
+#[test]
+fn nested_svg_id_lookup_excludes_matching_outer_siblings() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg.test/",
+        r#"<!doctype html><body><svg><g id=same data-marker="outer"></g><svg><g id=same data-marker="inner"></g></svg></svg>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const [root, child] = document.querySelectorAll('svg');
+  const label = svg => svg.getElementById('same')?.getAttribute('data-marker');
+  const values = [label(root), label(child)];
+  child.firstElementChild.remove();
+  return [...values, child.getElementById('same') === null, label(root)].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "outer|inner|true|outer");
+}

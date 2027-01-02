@@ -535,3 +535,112 @@ fn throwing_foreign_listener_keeps_the_dispatch_snapshot_live() {
     ).unwrap();
     assert_eq!(result, "child|parent|true|true");
 }
+
+#[test]
+fn onclick_cancels_only_for_the_boolean_false_value() {
+    let mut vm = new_parsed_test_vm("https://events.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const node = document.createElement('div');
+  return [0, '', null, new Boolean(false), false].map(value => {
+    node.onclick = () => value;
+    return node.dispatchEvent(new MouseEvent('click', {cancelable:true}));
+  }).join(',');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true,true,true,true,false");
+}
+
+#[test]
+fn popstate_visual_transition_is_snapshotted_during_construction() {
+    let mut vm = new_parsed_test_vm("https://events.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const state = {step:1};
+  const init = {state, hasUAVisualTransition:true};
+  const event = new PopStateEvent('popstate', init);
+  init.hasUAVisualTransition = false;
+  init.state = null;
+  return [event.state === state, event.hasUAVisualTransition,
+          new PopStateEvent('popstate').hasUAVisualTransition].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true|true|false");
+}
+
+#[test]
+fn link_rel_list_is_live_across_attribute_replacement() {
+    let mut vm = new_parsed_test_vm("https://html.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const link = document.createElement('link');
+  const list = link.relList;
+  link.rel = 'next next prev';
+  const tokens = Array.from(list).join(' ');
+  link.removeAttribute('rel');
+  const empty = list.length === 0;
+  list.add('author');
+  return [tokens, empty, list === link.relList, link.rel].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "next prev|true|true|author");
+}
+
+#[test]
+fn abort_listener_removal_applies_to_the_current_dispatch() {
+    let mut vm = new_parsed_test_vm("https://events.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const controller = new AbortController();
+  const signal = controller.signal;
+  const log = [];
+  const later = () => log.push('late');
+  signal.addEventListener('abort', () => {
+    log.push('first:' + signal.reason);
+    signal.removeEventListener('abort', later);
+    controller.abort('second');
+  }, {once:true});
+  signal.addEventListener('abort', later);
+  controller.abort('reason');
+  return [...log, signal.aborted, signal.reason].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "first:reason|true|reason");
+}
+
+#[test]
+fn custom_event_legacy_initializer_cannot_overwrite_an_active_dispatch() {
+    let mut vm = new_parsed_test_vm("https://events.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const target = new EventTarget();
+  const event = new CustomEvent('old', {detail:{step:1}});
+  target.addEventListener('old', e => e.initCustomEvent('ignored', true, false, null));
+  target.dispatchEvent(event);
+  const before = [event.type, event.detail.step];
+  event.initCustomEvent('new', false, true, {step:2});
+  return [...before, event.type, event.detail.step, event.cancelable].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "old|1|new|2|true");
+}

@@ -1,6 +1,33 @@
 use super::*;
 
 #[test]
+fn formdata_recursion_guard_is_released_after_each_entry_list() {
+    let mut vm = new_parsed_test_vm(
+        "https://forms.test/",
+        "<!doctype html><body><form><input name=item></form>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const form = document.querySelector('form');
+  const log = [];
+  form.addEventListener('formdata', () => {
+    try { new FormData(form); } catch (e) { log.push(e.name); }
+  });
+  for (const value of ['one', 'two']) {
+    form.querySelector('input').value = value;
+    log.push(new FormData(form).get('item'));
+  }
+  return log.join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "InvalidStateError|one|InvalidStateError|two");
+}
+
+#[test]
 fn command_interfaces_apply_reflection_and_webidl_conversion() {
     let mut vm = new_storage_test_vm("https://command-interface.test/");
 

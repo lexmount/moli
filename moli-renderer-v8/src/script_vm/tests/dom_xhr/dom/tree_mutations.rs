@@ -1994,3 +1994,117 @@ fn window_named_collection_remains_live_across_name_and_id_changes() {
         .unwrap();
     assert_eq!(result, "true|2|true|1|true|false");
 }
+
+#[test]
+fn adjacent_html_uses_the_table_row_parent_for_sibling_cells() {
+    let mut vm = new_parsed_test_vm(
+        "https://dom.test/",
+        "<!doctype html><body><table><tr><th>middle</th></tr></table>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const row = document.querySelector('tr');
+  const middle = row.firstElementChild;
+  middle.insertAdjacentHTML('beforebegin', '<td>left');
+  middle.insertAdjacentHTML('afterend', '<td>right');
+  return Array.from(row.cells, c => c.nodeName + ':' + c.textContent).join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "TD:left|TH:middle|TD:right");
+}
+
+#[test]
+fn mutation_record_previous_and_next_sibling_survive_later_edits() {
+    let mut vm = new_parsed_test_vm(
+        "https://dom.test/",
+        "<!doctype html><body><div><i></i><b></b><u></u></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector('div');
+  const [a, b, c] = host.children;
+  const observer = new MutationObserver(() => {});
+  observer.observe(host, {childList:true});
+  b.remove();
+  c.remove();
+  const records = observer.takeRecords();
+  const first = records[0];
+  return [first.previousSibling === a, first.nextSibling === c, first.removedNodes[0] === b,
+          first.removedNodes === first.removedNodes, records.length].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true|true|true|true|2");
+}
+
+#[test]
+fn fragment_prepend_moves_existing_children_in_argument_order() {
+    let mut vm = new_parsed_test_vm("https://dom.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const root = document.createDocumentFragment();
+  const elements = ['a', 'b', 'c'].map(name => document.createElement(name));
+  root.append(...elements);
+  root.prepend(elements[2], 'one', elements[1]);
+  return [...Array.from(root.childNodes, n => n.data || n.tagName),
+          root.lastElementChild === elements[0]].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "C|one|B|A|true");
+}
+
+#[test]
+fn failed_parent_insertion_does_not_empty_the_document_fragment() {
+    let mut vm = new_parsed_test_vm("https://dom.test/", "<!doctype html><body>");
+    let result = vm.eval(
+        r#"
+(() => {
+  const doc = document.implementation.createDocument(null, null);
+  const frag = doc.createDocumentFragment();
+  const a = doc.createElement('a');
+  const b = doc.createElement('b');
+  frag.append(a, b);
+  let name;
+  try { doc.appendChild(frag); } catch (error) { name = error.name; }
+  return [name, frag.childNodes.length, a.nextSibling === b, doc.documentElement === null].join('|');
+})()
+"#,
+    ).unwrap();
+    assert_eq!(result, "HierarchyRequestError|2|true|true");
+}
+
+#[test]
+fn replace_children_batches_the_removed_subtree_in_document_order() {
+    let mut vm = new_parsed_test_vm(
+        "https://dom.test/",
+        "<!doctype html><body><div><i></i><b></b><u></u></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const parent = document.querySelector('div');
+  const observer = new MutationObserver(() => {});
+  observer.observe(parent, {childList:true});
+  parent.replaceChildren('new');
+  const records = observer.takeRecords();
+  const record = records[0];
+  return [records.length, Array.from(record.removedNodes, n => n.nodeName).join(','),
+          record.addedNodes[0].data, record.target === parent].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "1|I,B,U|new|true");
+}

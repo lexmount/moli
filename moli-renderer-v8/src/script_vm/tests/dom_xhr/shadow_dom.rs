@@ -7235,3 +7235,57 @@ fn slotted_query_updates_on_default_text_removal() {
         .unwrap();
     assert_eq!(result, "false|true|1|false|0");
 }
+
+#[test]
+fn manual_assignment_reorders_slots_without_moving_light_children() {
+    let mut vm = new_parsed_test_vm(
+        "https://shadow-dom.test/",
+        "<!doctype html><body><div><a></a><b></b></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector('div');
+  const root = host.attachShadow({mode:'open', slotAssignment:'manual'});
+  root.innerHTML = '<slot></slot><slot></slot>';
+  const [left,right] = root.children;
+  const [a,b] = host.children;
+  left.assign(b, a, b);
+  const order = left.assignedElements().map(n => n.tagName);
+  right.assign(b);
+  left.assign();
+  return [order, Array.from(host.children, n => n.tagName), left.assignedNodes().length,
+          right.assignedElements()[0].tagName].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "B,A|A,B|0|B");
+}
+
+#[test]
+fn get_html_explicit_root_list_serializes_only_the_named_closed_root() {
+    let mut vm = new_parsed_test_vm(
+        "https://shadow-dom.test/",
+        "<!doctype html><body><main><div></div><div></div></main>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const parent = document.querySelector('main');
+  const [first, second] = parent.children;
+  const a = first.attachShadow({mode:'closed'});
+  const b = second.attachShadow({mode:'open'});
+  a.innerHTML = '<b>one</b>';
+  b.innerHTML = '<b>two</b>';
+  const explicit = parent.getHTML({shadowRoots:[a]});
+  return [parent.innerHTML.includes('one'), explicit.includes('<b>one</b>'),
+          explicit.includes('two'), explicit.includes('shadowrootmode="closed"')].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "false|true|false|true");
+}

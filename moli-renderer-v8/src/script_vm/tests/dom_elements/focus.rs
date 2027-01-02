@@ -1818,3 +1818,27 @@ fn autofocus_inside_dialog_does_not_steal_focus_before_opening() {
         .unwrap();
     assert_eq!(result, "true|true|true");
 }
+
+#[test]
+fn summary_default_tabindex_follows_the_first_summary() {
+    let mut vm = new_parsed_test_vm(
+        "https://focus.test/",
+        "<!doctype html><body><details><summary>A</summary><summary>B</summary></details>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const details = document.querySelector('details');
+  const [a,b] = details.children;
+  const values = [a.tabIndex, b.tabIndex];
+  details.prepend(b);
+  values.push(a.tabIndex, b.tabIndex);
+  a.tabIndex = 3;
+  return [...values, a.tabIndex].join(',');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "0,-1,-1,0,3");
+}

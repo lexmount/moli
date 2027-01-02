@@ -125,3 +125,27 @@ return first !== second && !Object.hasOwn(second, '__identityTag') &&
         "true"
     );
 }
+
+#[test]
+fn retained_computed_shorthand_tracks_independent_longhand_changes() {
+    let mut vm = new_parsed_test_vm(
+        "https://cssom.test/",
+        r#"<!doctype html><body><div style="padding:1px 2px"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const node = document.querySelector('div');
+  const live = getComputedStyle(node);
+  const values = [live.padding];
+  node.style.paddingBottom = '3px';
+  values.push(live.padding);
+  node.style.paddingLeft = '4px';
+  return [...values, live.padding].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "1px 2px|1px 2px 3px|1px 2px 3px 4px");
+}
