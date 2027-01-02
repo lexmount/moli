@@ -23,7 +23,7 @@ use tokio::{
 
 use super::{
     subprocess::{PROCESS_WATCHDOG, run_command_with_process_timeout},
-    timing::{PHASE_TIMEOUT_MS, TIMEOUT_MS},
+    timing::{TIMEOUT_MS, phase_timeout_ms},
 };
 
 const HTML: &str =
@@ -705,6 +705,7 @@ async fn http_failure_modes_use_the_destination_of_eval_navigation() -> Result<(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn http_failure_modes_report_status_when_page_readiness_times_out() -> Result<()> {
+    let timeout = phase_timeout_ms();
     let server = HttpFailureFixture::spawn().await?;
     for status in [403, 503] {
         let path = format!("/status/{status}");
@@ -721,7 +722,7 @@ async fn http_failure_modes_report_status_when_page_readiness_times_out() -> Res
                 let output = server.run_with_timeout(
                     &path,
                     &[flag, "--dump", "markdown", wait_option, condition],
-                    PHASE_TIMEOUT_MS,
+                    &timeout,
                 )?;
                 if flag == "--fail" {
                     server.assert_http_failure(&output, status, &path);
@@ -749,6 +750,7 @@ async fn http_failure_modes_report_status_when_page_readiness_times_out() -> Res
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn http_failure_modes_bound_diagnostics_for_busy_wait_scripts() -> Result<()> {
+    let timeout = phase_timeout_ms();
     let server = HttpFailureFixture::spawn().await?;
     for status in [200, 403] {
         let path = format!("/status/{status}");
@@ -765,7 +767,7 @@ async fn http_failure_modes_bound_diagnostics_for_busy_wait_scripts() -> Result<
                     "--wait-until",
                     "load",
                     "--timeout",
-                    PHASE_TIMEOUT_MS,
+                    &timeout,
                     "--wait-script",
                     "() => { for (;;) {} }",
                 ])
@@ -785,7 +787,7 @@ async fn http_failure_modes_bound_diagnostics_for_busy_wait_scripts() -> Result<
             let stderr = String::from_utf8_lossy(&output.stderr);
             assert!(
                 stderr.contains(&format!(
-                    "fetch readiness timed out after {PHASE_TIMEOUT_MS} ms while waiting for a script to become truthy"
+                    "fetch readiness timed out after {timeout} ms while waiting for a script to become truthy"
                 )),
                 "{stderr}"
             );
@@ -802,6 +804,7 @@ async fn http_failure_modes_bound_diagnostics_for_busy_wait_scripts() -> Result<
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn http_failure_modes_use_redirect_status_when_readiness_fails() -> Result<()> {
+    let timeout = phase_timeout_ms();
     let server = HttpFailureFixture::spawn().await?;
     for flag in ["--fail", "--fail-with-body"] {
         for prefix in ["redirect", "challenge"] {
@@ -809,7 +812,7 @@ async fn http_failure_modes_use_redirect_status_when_readiness_fails() -> Result
                 let output = server.run_with_timeout(
                     &format!("/{prefix}/{status}"),
                     &[flag, "--dump", "markdown", "--wait-selector", "#app"],
-                    PHASE_TIMEOUT_MS,
+                    &timeout,
                 )?;
                 let stderr = String::from_utf8_lossy(&output.stderr);
                 assert!(stderr.contains("waiting for a selector"), "{stderr}");
