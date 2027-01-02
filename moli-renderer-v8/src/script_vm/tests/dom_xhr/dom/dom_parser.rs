@@ -712,3 +712,23 @@ fn adopted_noscript_fragment_contexts_use_their_current_document() {
     ).unwrap();
     assert_eq!(result, "3|1|B|text|3");
 }
+
+#[test]
+fn cloned_xml_document_owns_its_doctype_and_document_element() {
+    let mut vm = new_parsed_test_vm("https://dom.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const doc = new DOMParser().parseFromString('<!DOCTYPE book><book>old</book>', 'application/xml');
+  const copy = doc.cloneNode(true);
+  copy.documentElement.textContent = 'new';
+  return [copy.contentType === doc.contentType, copy.URL === doc.URL,
+          copy.doctype.ownerDocument === copy, copy.documentElement.ownerDocument === copy,
+          doc.documentElement.textContent].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true|true|true|true|old");
+}
