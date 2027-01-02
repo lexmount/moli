@@ -31,6 +31,43 @@ use state::{
     set_event_private_value,
 };
 
+/// An event constructor returns its wrapper only after attaching the private
+/// event state. Preserve conversion exceptions and never let V8 substitute a
+/// provisional receiver for a failed initialization that returned no object.
+pub fn returning_event_constructor<F>(
+    initialize: F,
+) -> impl Copy
++ for<'s, 'i> Fn(
+    &mut v8::PinScope<'s, 'i>,
+    v8::FunctionCallbackArguments<'s>,
+    v8::ReturnValue<'s>,
+)
+where
+    F: Copy
+        + for<'s, 'i> Fn(
+            &mut v8::PinScope<'s, 'i>,
+            v8::FunctionCallbackArguments<'s>,
+            v8::ReturnValue<'s>,
+        ),
+{
+    move |scope, args, rv| {
+        if moli_v8_util::js::is_stopping(scope) {
+            return;
+        }
+        v8::tc_scope!(let scope, scope);
+        initialize(scope, args, rv);
+        if moli_v8_util::js::propagate_termination(scope) {
+            return;
+        }
+        if scope.has_caught() {
+            scope.rethrow();
+        } else if !rv.get(scope).is_object() {
+            moli_v8_util::throw_type_error(scope, "Failed to initialize event wrapper.");
+            scope.rethrow();
+        }
+    }
+}
+
 pub fn event_constructor_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: v8::FunctionCallbackArguments<'s>,
@@ -179,3 +216,42 @@ fn initialize_event_object<'s>(
 
 pub mod idb_version_change_event;
 pub mod media_query_list_event;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn incomplete_constructors_cannot_publish_the_provisional_event() {
+        moli_v8_test_util::ensure_v8();
+        let mut isolate = v8::Isolate::new(Default::default());
+        v8::scope!(let scope, &mut isolate);
+        let context = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        let constructor = v8::Function::new(
+            scope,
+            returning_event_constructor(|scope, args, mut rv| {
+                if args.length() != 0 {
+                    rv.set(args.get(0));
+                } else if args.is_construct_call() {
+                    rv.set(v8::undefined(scope).into());
+                }
+            }),
+        )
+        .unwrap();
+        for args in [
+            vec![],
+            vec![v8::null(scope).into()],
+            vec![v8::Integer::new(scope, 42).into()],
+        ] {
+            v8::tc_scope!(let tc, scope);
+            assert!(moli_v8_util::js::pending::construct(tc, constructor, &args).is_err());
+            assert!(tc.has_caught());
+        }
+        let object = v8::Object::new(scope);
+        assert_eq!(
+            moli_v8_util::js::pending::construct(scope, constructor, &[object.into()]).unwrap(),
+            object
+        );
+    }
+}

@@ -1043,8 +1043,9 @@ fn factory_identity_survives_borrowing_and_has_no_writable_type_slot() {
         let other = sibling.illegal_constructor_template(scope);
         child.inherit(parent);
         other.inherit(parent);
-        for (interface, template) in [(base, parent), (sample, child), (sibling, other)] {
-            crate::register_web_api_constructor(
+        register_web_api_constructor(scope, base, parent).unwrap();
+        for (interface, template) in [(sample, child), (sibling, other)] {
+            register_web_api_constructor(
                 scope,
                 interface,
                 crate::WebApiConstructor::Canonical(template),
@@ -1253,4 +1254,91 @@ fn a_base_cannot_initialize_the_handle_slot_of_a_native_child() {
     let parent = parent.instance_template(scope).new_instance(scope).unwrap();
     base.initialize(scope, parent).unwrap();
     assert!(base.is_instance(scope, parent));
+}
+
+#[test]
+fn fieldless_families_resolve_the_most_derived_template_even_after_a_base_lookup() {
+    ensure_v8();
+    for enabled in [false, true] {
+        let mut isolate = v8::Isolate::new(Default::default());
+        v8::scope!(let scope, &mut isolate);
+        interfaces::CATALOG.install(scope, []).unwrap();
+        if enabled {
+            crate::enable_web_api_signatures(scope);
+        }
+        let base = interfaces::Base::DESCRIPTOR;
+        let sample = interfaces::Sample::DESCRIPTOR;
+        let sibling = interfaces::Sibling::DESCRIPTOR;
+        let parent = base.illegal_constructor_template(scope);
+        let child = sample.illegal_constructor_template(scope);
+        let other = sibling.illegal_constructor_template(scope);
+        child.inherit(parent);
+        other.inherit(parent);
+        for (interface, template) in [(sample, child), (base, parent), (sibling, other)] {
+            crate::register_web_api_constructor(
+                scope,
+                interface,
+                crate::WebApiConstructor::Canonical(template),
+            )
+            .unwrap();
+        }
+        let prototype = parent.prototype_template(scope);
+        Batch::initialize_prototype_template(scope, prototype);
+        let context = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        for (descriptor, template) in [
+            (base, parent),
+            (sibling, other),
+            (sample, child),
+            (base, parent),
+        ] {
+            let object = template
+                .instance_template(scope)
+                .new_instance(scope)
+                .unwrap();
+            assert_eq!(object.internal_field_count(), 0);
+            base.initialize(scope, object).unwrap();
+            assert!(base.is_instance(scope, object));
+            assert_eq!(
+                sample.is_instance(scope, object),
+                descriptor.name() == "Sample"
+            );
+            assert_eq!(
+                sibling.initialize(scope, object).is_ok(),
+                descriptor.name() == "Sibling"
+            );
+            assert_eq!(
+                base.resolve_instance(scope, object).unwrap().ty().name(),
+                descriptor.name()
+            );
+            assert_eq!(
+                crate::web_api_object_type(scope, object).unwrap().name(),
+                descriptor.name()
+            );
+            let global = context.global(scope);
+            global
+                .set(scope, v8str(scope, "obj").into(), object.into())
+                .unwrap();
+            global
+                .set(
+                    scope,
+                    v8str(scope, "expected").into(),
+                    v8str(scope, descriptor.name()).into(),
+                )
+                .unwrap();
+            assert!(eval(
+                scope,
+                r#"(() => {
+                const {identify, regular, excluded} = obj;
+                Object.setPrototypeOf(obj, null);
+                return identify.call(obj) === expected && regular.call(obj) === undefined &&
+                    excluded.call(obj) === undefined &&
+                    [identify, regular, excluded].every(f => {
+                        try { f.call(Object.create(obj)); } catch (e) { return e instanceof TypeError; }
+                        return false;
+                    });
+            })()"#
+            ));
+        }
+    }
 }

@@ -538,7 +538,7 @@ pub fn build_value_event_template<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     kind: ValueEventKind,
 ) -> v8::Local<'s, v8::FunctionTemplate> {
-    v8::FunctionTemplate::builder(value_event_constructor)
+    v8::FunctionTemplate::builder(super::returning_event_constructor(value_event_constructor))
         .data(v8::Integer::new(scope, kind as i32).into())
         .length(kind.length())
         .build(scope)

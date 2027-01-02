@@ -7,7 +7,7 @@ use super::metadata::{
     ExposedInterfaceMetadata, ExposedInterfaceMetadataTable, GlobalInstallation, InterfaceId,
     TemplateBuildProfile,
 };
-use crate::context_bootstrap::specs::{ConstructorKind, ConstructorSpec};
+use crate::context_bootstrap::specs::ConstructorSpec;
 use crate::context_bootstrap::{
     TemplateBuilder, build_profiled_exposed_interface_template, template_override,
 };
@@ -68,11 +68,8 @@ impl ExposedInterfaceTemplateRegistry {
         let mut templates = specs
             .iter()
             .map(|spec| {
-                let builder = match template_override(*spec, profile) {
-                    Some(callback) => TemplateBuilder::Override(callback),
-                    None if spec.kind == ConstructorKind::Illegal => TemplateBuilder::Factory,
-                    None => TemplateBuilder::Native,
-                };
+                let builder = template_override(*spec, profile)
+                    .map_or(TemplateBuilder::Native, TemplateBuilder::Override);
                 ExposedInterfaceTemplateEntry::new(builder)
             })
             .collect::<Vec<_>>();

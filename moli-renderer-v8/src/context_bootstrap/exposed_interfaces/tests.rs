@@ -578,7 +578,35 @@ fn ecmascript_intrinsic_capture_rejects_partial_registration_on_retry() {
 }
 
 #[test]
-fn window_fieldless_factories_preserve_their_concrete_interface() {
+fn canonical_layouts_do_not_force_lazy_descendant_construction() {
+    crate::ensure_v8_for_test();
+    let mut isolate = v8::Isolate::new(Default::default());
+    v8::scope!(let scope, &mut isolate);
+    let _assets = crate::context_bootstrap::ContextBootstrapAssets::build(scope).unwrap();
+    let registry = super::ExposedInterfaceTemplateRegistry::current(scope).unwrap();
+    for (parent, child, count) in [
+        ("IDBCursor", "IDBCursorWithValue", 0),
+        ("IDBRequest", "IDBOpenDBRequest", 0),
+        ("CSSRule", "CSSStyleRule", 0),
+        ("WebGLObject", "WebGLBuffer", 0),
+        ("CSSStyleValue", "CSSUnitValue", 0),
+        ("PerformanceEntry", "PerformanceMark", 0),
+    ] {
+        let child = registry.id_by_name(child).unwrap();
+        let builds = registry.build_count(child);
+        let id = registry.id_by_name(parent).unwrap();
+        let template = registry.get_or_build_template(scope, id).unwrap();
+        assert_eq!(registry.build_count(child), builds, "{parent}");
+        assert_eq!(
+            template.instance_template(scope).internal_field_count(),
+            count,
+            "{parent}"
+        );
+    }
+}
+
+#[test]
+fn window_fieldless_templates_preserve_their_concrete_interface() {
     crate::ensure_v8_for_test();
     let mut isolate = v8::Isolate::new(Default::default());
     v8::scope!(let scope, &mut isolate);
@@ -598,11 +626,6 @@ fn window_fieldless_factories_preserve_their_concrete_interface() {
         if instance.internal_field_count() != 0 {
             continue;
         }
-        assert!(
-            spec.kind == ConstructorKind::Illegal,
-            "{}",
-            interface.name()
-        );
         let obj = instance.new_instance(scope).unwrap();
         let instance = moli_webapi_declare::WebApiInstance::from_object(scope, obj)
             .unwrap_or_else(|| panic!("missing native identity for {}", interface.name()));

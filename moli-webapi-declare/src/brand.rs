@@ -141,6 +141,9 @@ impl<'s> WebApiInstance<'s> {
                 return false;
             }
         }
+        if object.internal_field_count() == 0 {
+            return registry.owns_template(scope, object, base);
+        }
         registry.template_id(scope, object, Some(base)).is_some()
     }
 
@@ -484,7 +487,9 @@ fn signed_template_id(
     base: usize,
 ) -> Option<usize> {
     let registry = scope.get_slot::<Rc<RefCell<TypeRegistry>>>()?.borrow();
-    if registry.constructors.get(base)?.identity == Identity::Template {
+    if registry.constructors.get(base)?.identity == Identity::Template
+        && registry.types.catalog?.entries.get(base)?.end == base + 1
+    {
         return (target.internal_field_count() == 0).then_some(base);
     }
     registry.template_id(scope, target, Some(base))
@@ -526,19 +531,70 @@ fn owns_signed_subtype(
     }) || registry.owns_field(scope, target, id)
 }
 
+// Concrete identity is needed only by untyped callers and resolved callbacks.
+// Typed callers can check their base directly, without walking this index.
+#[derive(Default)]
+struct NativeTemplates {
+    ids: Vec<usize>,
+    last_leaf: Cell<Option<usize>>,
+}
+
+impl NativeTemplates {
+    fn insert(&mut self, id: usize) {
+        // The catalog is in depth-first order. Descendants must be tested
+        // before their ancestors, independently of lazy registration order.
+        let position = self.ids.partition_point(|&other| other > id);
+        self.ids.insert(position, id);
+    }
+
+    fn resolve(
+        &self,
+        registry: &TypeRegistry,
+        scope: &v8::PinScope<'_, '_>,
+        object: v8::Local<'_, v8::Object>,
+        base: Option<usize>,
+    ) -> Option<usize> {
+        let catalog = registry.types.catalog?;
+        let matches = |&id: &usize| {
+            v8::Local::new(scope, &registry.constructors[id].exact[0]).has_instance(object.into())
+        };
+        let candidates = match base {
+            Some(base) => {
+                let end = catalog.entries.get(base)?.end;
+                let first = self.ids.partition_point(|&id| id >= end);
+                let limit = self.ids.partition_point(|&id| id >= base);
+                &self.ids[first..limit]
+            }
+            None => &self.ids[..],
+        };
+        if let [id] = candidates {
+            return matches(id).then_some(*id);
+        }
+        if let Some(id) = self.last_leaf.get()
+            && base.is_none_or(|base| catalog.implements(id, base))
+            && matches(&id)
+        {
+            return Some(id);
+        }
+        let id = candidates.iter().copied().find(matches)?;
+        // Cache no object handles. A native base would accept subtypes, so
+        // only try a leaf out of order and always verify it with V8.
+        if catalog.entries[id].end == id + 1 {
+            self.last_leaf.set(Some(id));
+        }
+        Some(id)
+    }
+}
+
 struct TypeRegistry {
     signatures: Option<fn(WebApiInterfaceDescriptor) -> bool>,
     types: RegisteredTypes,
     families: Vec<(usize, v8::Global<v8::FunctionTemplate>)>,
     shells: OnceCell<v8::Global<v8::FunctionTemplate>>,
     constructors: Vec<ConstructorTemplates>,
-    template_ids: Vec<usize>,
-    handle_ids: Vec<usize>,
+    factories: NativeTemplates,
+    handles: NativeTemplates,
     handle_roots: Vec<usize>,
-    last_handle: Cell<Option<usize>>,
-    // Unknown-type consumers such as structured clone often ask twice.
-    // Cache only the candidate index. Always check the actual native object.
-    last_factory: Cell<Option<usize>>,
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -706,11 +762,9 @@ fn registry<C>(scope: &mut v8::PinScope<'_, '_, C>) -> Rc<RefCell<TypeRegistry>>
         families: Vec::new(),
         shells: OnceCell::new(),
         constructors: Vec::new(),
-        template_ids: Vec::new(),
-        handle_ids: Vec::new(),
+        factories: NativeTemplates::default(),
+        handles: NativeTemplates::default(),
         handle_roots: Vec::new(),
-        last_handle: Cell::new(None),
-        last_factory: Cell::new(None),
         types: RegisteredTypes::default(),
     }));
     scope.as_mut().set_slot(registry.clone());
@@ -847,12 +901,12 @@ pub enum WebApiConstructor<'s> {
     /// The host controls all allocations, including aliases and factory
     /// results. It must never expose a provisional receiver, even on failure.
     Initialized(v8::Local<'s, v8::FunctionTemplate>),
-    /// Every result has its own canonical native template, including
-    /// derived and factory-created objects. No identity refinements.
-    Canonical(v8::Local<'s, v8::FunctionTemplate>),
     /// A native reflector allocated by [`WebApiObjectTemplate`]. Its only
     /// field stores the host handle.
     Handle(v8::Local<'s, v8::FunctionTemplate>),
+    /// Every result has its own canonical native template, including
+    /// derived and factory-created objects. No identity refinements.
+    Canonical(v8::Local<'s, v8::FunctionTemplate>),
 }
 
 impl<'s> From<v8::Local<'s, v8::FunctionTemplate>> for WebApiConstructor<'s> {
@@ -866,8 +920,8 @@ impl<'s> WebApiConstructor<'s> {
         match self {
             Self::Callback(template)
             | Self::Initialized(template)
-            | Self::Canonical(template)
-            | Self::Handle(template) => template,
+            | Self::Handle(template)
+            | Self::Canonical(template) => template,
         }
     }
 }
@@ -924,10 +978,7 @@ pub fn register_web_api_constructor<'s>(
                 "native handles require a unique static template",
             ));
         }
-        // Catalog order is depth first, so reverse order visits subtypes
-        // before any of their ancestors, regardless of registration order.
-        let index = registry.handle_ids.partition_point(|&other| other > id);
-        registry.handle_ids.insert(index, id);
+        registry.handles.insert(id);
         // Only keep the outermost templates for layout checks. A base can
         // be registered after its children.
         let catalog = registry.types.catalog.unwrap();
@@ -945,17 +996,16 @@ pub fn register_web_api_constructor<'s>(
     } else if matches!(constructor, WebApiConstructor::Canonical(_)) {
         if instance.internal_field_count() == 0
             && registry.types.catalog.is_some_and(|catalog| {
-                interface.index_in(catalog) == Some(id) && catalog.entries[id].end == id + 1
+                interface.index_in(catalog) == Some(id)
+                    && !registry
+                        .types
+                        .entries
+                        .iter()
+                        .any(|ty| ty.parent.is_some_and(|p| catalog.implements(p, id)))
             })
-            && !registry
-                .types
-                .entries
-                .iter()
-                .any(|ty| ty.parent == Some(id))
-            && registry.constructors[id].descendants.is_empty()
             && registry.constructors[id].exact.is_empty()
         {
-            registry.template_ids.push(id);
+            registry.factories.insert(id);
             Identity::Template
         } else {
             Identity::TypeField
@@ -1253,35 +1303,18 @@ impl TypeRegistry {
         false
     }
 
-    fn handle_id(
+    fn owns_template(
         &self,
         scope: &v8::PinScope<'_, '_>,
         object: v8::Local<'_, v8::Object>,
-        base: Option<usize>,
-    ) -> Option<usize> {
-        let catalog = self.types.catalog?;
-        if let Some(base) = base
-            && !self
-                .handle_roots
-                .iter()
-                .any(|&root| catalog.implements(base, root) || catalog.implements(root, base))
+        base: usize,
+    ) -> bool {
+        if let Some(owner) = self.constructors.get(base)
+            && owner.identity == Identity::Template
         {
-            return None;
+            return v8::Local::new(scope, &owner.exact[0]).has_instance(object.into());
         }
-        let matches = |&id: &usize| {
-            base.is_none_or(|base| catalog.implements(id, base))
-                && v8::Local::new(scope, &self.constructors[id].exact[0])
-                    .has_instance(object.into())
-        };
-        if let Some(id) = self.last_handle.get().filter(matches) {
-            return Some(id);
-        }
-        let id = self.handle_ids.iter().copied().find(matches)?;
-        // A cached base would also accept a more specific native wrapper.
-        if catalog.entries[id].end == id + 1 {
-            self.last_handle.set(Some(id));
-        }
-        Some(id)
+        self.template_id(scope, object, Some(base)).is_some()
     }
 
     // Native factories own the identity themselves. A JS prototype,
@@ -1308,34 +1341,12 @@ impl TypeRegistry {
             return None;
         }
         match object.internal_field_count() {
-            0 if !self.template_ids.is_empty() => {}
-            1 if !self.handle_ids.is_empty() => {
+            0 => self.factories.resolve(self, scope, object, base),
+            1 if !self.handles.ids.is_empty() => {
                 handle_ready(slot?).then_some(())?;
-                return self.handle_id(scope, object, base);
+                self.handles.resolve(self, scope, object, base)
             }
-            _ => return None,
-        }
-        let matches = |&id: &usize| {
-            let owner = &self.constructors[id];
-            owner.identity == Identity::Template
-                && v8::Local::new(scope, &owner.exact[0]).has_instance(object.into())
-        };
-        match base {
-            Some(id) => {
-                let owner = self.constructors.get(id)?;
-                if matches(&id) {
-                    return Some(id);
-                }
-                owner.descendants.iter().copied().find(matches)
-            }
-            None => {
-                if let Some(id) = self.last_factory.get().filter(matches) {
-                    return Some(id);
-                }
-                let id = self.template_ids.iter().copied().find(matches)?;
-                self.last_factory.set(Some(id));
-                Some(id)
-            }
+            _ => None,
         }
     }
 
@@ -1467,9 +1478,9 @@ impl WebApiObjectTemplate {
                 let id = registry.borrow_mut().types.interface_id(self.interface);
                 let registry = registry.borrow();
                 let initialization = if object.internal_field_count() == 0 {
-                    registry
-                        .template_id(scope, object, Some(id))
-                        .ok_or_else(|| missing_field(name))?;
+                    if !registry.owns_template(scope, object, id) {
+                        return Err(missing_field(name));
+                    }
                     Initialization::NativeTemplate
                 } else if object.internal_field_count() == 1
                     && registry.constructors.get(id).is_some_and(|owner| {
@@ -1570,14 +1581,15 @@ fn commit_identity<'s>(
 ) -> Result<(), BindError> {
     let Some(field) = object.get_internal_field(scope, TYPE_ID) else {
         return registry
-            .template_id(scope, object, Some(id))
-            .map(|_| ())
+            .owns_template(scope, object, id)
+            .then_some(())
             .ok_or_else(|| missing_field(interface));
     };
     let field = v8::Local::<v8::Value>::try_from(field).map_err(|_| missing_field(interface))?;
     if object.internal_field_count() == 1 && handle_ready(field) {
         return registry
-            .handle_id(scope, object, Some(id))
+            .handles
+            .resolve(registry, scope, object, Some(id))
             .map(|_| ())
             .ok_or_else(|| missing_field(interface));
     }

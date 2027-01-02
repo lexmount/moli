@@ -41,12 +41,9 @@ struct TaskPriorityChangeEventInit {
 pub fn constructor_template<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
 ) -> v8::Local<'s, v8::FunctionTemplate> {
-    v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
-        web_api_interfaces::TaskPriorityChangeEvent,
-        constructor
-    ))
-    .length(2)
-    .build(scope)
+    v8::FunctionTemplate::builder(super::returning_event_constructor(constructor))
+        .length(2)
+        .build(scope)
 }
 
 pub fn install_template<'s>(
