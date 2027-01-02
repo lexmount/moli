@@ -29,7 +29,7 @@ fn compare_nullable_node<'s>(
     };
     let other = parsed
         .node
-        .and_then(|other| NativeNodeReference::from_instance(scope, other.0));
+        .and_then(|other| NativeNodeReference::from_target(scope, other));
     rv.set_bool(other.is_some_and(|other| compare(scope, &node, &other)));
 }
 
@@ -98,7 +98,7 @@ pub(in crate::native_bridge) fn node_compare_document_position_callback<'s>(
     else {
         return;
     };
-    let Some(other) = NativeNodeReference::from_instance(scope, parsed.node.0) else {
+    let Some(other) = NativeNodeReference::from_target(scope, parsed.node) else {
         throw_type_error(scope, "Node data is unavailable");
         return;
     };

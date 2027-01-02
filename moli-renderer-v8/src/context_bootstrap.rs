@@ -850,6 +850,7 @@ enum TemplateBuilder {
     // which invokes script with that receiver must use an override instead.
     Native,
     Factory,
+    Reflector,
     Mixed,
     Override(TemplateOverride),
 }
@@ -875,6 +876,9 @@ fn build_profiled_exposed_interface_template<'s>(
             profile,
             WebApiConstructor::Canonical,
         )?,
+        TemplateBuilder::Reflector => {
+            build_constructor_template_for_profile(scope, spec, profile, WebApiConstructor::Handle)?
+        }
         TemplateBuilder::Mixed => build_constructor_template_for_profile(
             scope,
             spec,

@@ -10,13 +10,13 @@ pub(super) fn node_node_type_getter_function<'s>(
     let target = args.this();
     // The binding checked Node. A tree wrapper has a reflector, whereas
     // an Attr is identified by its own private state.
-    if target.internal_field_count() == 0
-        && crate::native_bridge::document::AttrReference::has_node_state(scope, target)
-    {
+    let fields = target.internal_field_count();
+    if fields == 0 && crate::native_bridge::document::AttrReference::has_node_state(scope, target) {
         rv.set_int32(2);
         return;
     }
-    let Ok((host, handle)) = node_runtime_and_handle_from_target_or_detached(scope, target) else {
+    let Ok((host, handle)) = node_runtime_and_handle_from_target_or_detached(scope, target, fields)
+    else {
         throw_incompatible_method_receiver(scope, "Node", "nodeType");
         return;
     };

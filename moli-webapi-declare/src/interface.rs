@@ -253,7 +253,7 @@ impl WebApiInterfaceDescriptor {
         scope: &mut v8::PinScope<'s, '_>,
         object: v8::Local<'s, v8::Object>,
     ) -> bool {
-        self.resolve_instance(scope, object).is_some()
+        WebApiInstance::accepts_descriptor(scope, object, self)
     }
 }
 

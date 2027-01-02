@@ -6,7 +6,7 @@ use crate::{
 };
 use anyhow::{Context, bail};
 use moli_v8_util::CachedPrivateSlot;
-use moli_webapi_declare::{WebApiFunctionTemplate, WebApiInstance};
+use moli_webapi_declare::WebApiFunctionTemplate;
 
 use super::super::{
     document_runtime::DomHandle,
@@ -758,15 +758,33 @@ pub(crate) fn node_runtime_and_handle_from_object(
 ) -> anyhow::Result<(*mut PageScriptHost, DomHandle)> {
     let object = v8::Local::new(scope, object);
     let object = node_backing_object(object).context("Node receiver has no native backing")?;
-    live_node_from_target(scope, object)
+    live_node_from_target(scope, object, object.internal_field_count())
 }
 
 fn live_node_from_target<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
+    fields: usize,
 ) -> anyhow::Result<(*mut PageScriptHost, DomHandle)> {
     if let Some(delegate) = super::document::DetachedLiveDelegate::get_object(scope, object) {
         return node_runtime_and_handle_from_object(scope, delegate);
+    }
+    // A live reflector has just its handle. Keep the producing context
+    // check even when a method was borrowed from a different realm.
+    if fields == 1 {
+        let reflector = moli_webapi_declare::web_api_object_handle(scope, object)
+            .map(super::ReflectorId::from_raw)
+            .context("node has no live reflector")?;
+        let runtime_ptr = object
+            .get_creation_context(scope)
+            .and_then(context_host_ptr_from_context_slot)
+            .context("native wrapper's creation context has no PageScriptHost")?;
+        let handle = unsafe { &*runtime_ptr }
+            .native_bridge()
+            .identity
+            .node_handle(reflector)
+            .context("wrapper did not contain a Node identity")?;
+        return Ok((runtime_ptr, handle));
     }
     let (runtime_ptr, handle) = super::bridge_handle_from_object(scope, object)
         .context("failed to resolve Node wrapper")?;
@@ -787,15 +805,16 @@ pub(crate) fn node_runtime_and_handle_from_object_or_detached<'s>(
     object: v8::Local<'s, v8::Object>,
 ) -> anyhow::Result<(*mut PageScriptHost, DomHandle)> {
     let object = node_backing_object(object).context("Node receiver has no native backing")?;
-    node_runtime_and_handle_from_target_or_detached(scope, object)
+    node_runtime_and_handle_from_target_or_detached(scope, object, object.internal_field_count())
 }
 
 // Read private slots and the producer's context without entering its realm.
 fn node_runtime_and_handle_from_target_or_detached<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
+    fields: usize,
 ) -> anyhow::Result<(*mut PageScriptHost, DomHandle)> {
-    if let Ok(node) = live_node_from_target(scope, object) {
+    if let Ok(node) = live_node_from_target(scope, object, fields) {
         return Ok(node);
     }
     // Detached node indices are host-local too. Borrowed bindings and
@@ -818,8 +837,10 @@ pub(crate) fn branded_node_handle<'s>(
     interface: moli_webapi_declare::WebApiInterfaceDescriptor,
 ) -> Option<DomHandle> {
     let object = v8::Local::<v8::Object>::try_from(value).ok()?;
-    let instance = interface.resolve_instance(scope, object)?;
-    node_runtime_and_handle_from_target_or_detached(scope, instance.target())
+    if !interface.is_instance(scope, object) {
+        return None;
+    }
+    node_runtime_and_handle_from_target_or_detached(scope, object, object.internal_field_count())
         .ok()
         .map(|(_, handle)| handle)
 }

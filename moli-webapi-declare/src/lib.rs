@@ -144,6 +144,12 @@
 //! template can use [`WebApiConstructor::Canonical`]. V8 supplies the
 //! identity without a type field. Publish only fully initialized objects.
 //!
+//! [`WebApiConstructor::Handle`] identifies a native reflector
+//! by its template. Its only field holds an encoded negative handle or
+//! null for a detached wrapper. Allocate it through
+//! [`WebApiObjectTemplate::new_instance_with_handle`] to keep uninitialized
+//! objects distinct from detached wrappers.
+//!
 //! Identity is independent of realm exposure and mutable JavaScript prototypes.
 //! Use `web_api_object_type` for the primary interface. Native factories can use
 //! `Interface::DESCRIPTOR.initialize(scope, object)`; dynamic factories resolve
@@ -390,8 +396,8 @@ pub use brand::{
     WebApiConstructor, WebApiInstance, WebApiObjectTemplate, WebApiType, enable_web_api_signatures,
     enable_web_api_signatures_for, implements_interface, initialize_web_api_object,
     register_plain_receiver, register_web_api_constructor, register_web_api_interfaces,
-    register_web_api_type_field, web_api_object, web_api_object_target, web_api_object_template,
-    web_api_object_type, web_api_object_with_prototype,
+    register_web_api_type_field, web_api_object, web_api_object_handle, web_api_object_target,
+    web_api_object_template, web_api_object_type, web_api_object_with_prototype,
 };
 
 pub use cross_origin::{

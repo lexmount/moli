@@ -1,6 +1,5 @@
 use super::*;
 use crate::native_bridge::document::AttrReference;
-use moli_webapi_declare::WebApiInstance;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct TreeNodeReference {
@@ -13,16 +12,19 @@ impl TreeNodeReference {
         scope: &mut v8::PinScope<'s, '_>,
         object: v8::Local<'s, v8::Object>,
     ) -> Option<Self> {
-        let instance = web_api_interfaces::Node::DESCRIPTOR.resolve_instance(scope, object)?;
-        Self::from_target(scope, instance.target())
+        if !web_api_interfaces::Node::is_instance(scope, object) {
+            return None;
+        }
+        Self::from_target(scope, object, object.internal_field_count())
     }
 
     fn from_target<'s>(
         scope: &mut v8::PinScope<'s, '_>,
         target: v8::Local<'s, v8::Object>,
+        fields: usize,
     ) -> Option<Self> {
         let (runtime_ptr, handle) =
-            node_runtime_and_handle_from_target_or_detached(scope, target).ok()?;
+            node_runtime_and_handle_from_target_or_detached(scope, target, fields).ok()?;
         Some(Self {
             runtime_ptr,
             handle,
@@ -57,40 +59,38 @@ impl<'s> NativeNodeReference<'s> {
         scope: &mut v8::PinScope<'s, '_>,
         object: v8::Local<'s, v8::Object>,
     ) -> Option<Self> {
-        let instance = web_api_interfaces::Node::DESCRIPTOR.resolve_instance(scope, object)?;
-        Self::from_instance(scope, instance)
+        if !web_api_interfaces::Node::is_instance(scope, object) {
+            return None;
+        }
+        Self::from_target(scope, object)
     }
 
-    pub(super) fn from_instance(
+    pub(super) fn from_target(
         scope: &mut v8::PinScope<'s, '_>,
-        instance: WebApiInstance<'s>,
+        object: v8::Local<'s, v8::Object>,
     ) -> Option<Self> {
-        if instance.ty().name() == web_api_interfaces::Attr::NAME {
-            return AttrReference::from_node_target(scope, instance.target()).map(Self::Attr);
+        // Attr has no reflector field. A zero field count alone never
+        // authenticates an Attr. Require its own private attribute state.
+        let fields = object.internal_field_count();
+        if fields == 0 {
+            return AttrReference::from_node_target(scope, object).map(Self::Attr);
         }
         Some(Self::Tree {
-            object: instance.target(),
-            node: TreeNodeReference::from_target(scope, instance.target())?,
+            object,
+            node: TreeNodeReference::from_target(scope, object, fields)?,
         })
     }
 
     // Called only with the receiver of a Node member. The binding already
     // checked Node. Resolve the live backing here, after any conversions.
-    // Other objects still use from_instance with their independently checked type.
+    // Arguments pass through a separate Web IDL check before from_target.
     pub(super) fn receiver(
         scope: &mut v8::PinScope<'s, '_>,
         object: v8::Local<'s, v8::Object>,
         method: &str,
     ) -> Option<Self> {
-        // Attr has no reflector field. Check the private attribute state
-        // before treating a fieldless Node as an attribute.
-        if object.internal_field_count() == 0
-            && let Some(attr) = AttrReference::from_node_target(scope, object)
-        {
-            return Some(Self::Attr(attr));
-        }
-        if let Some(node) = TreeNodeReference::from_target(scope, object) {
-            return Some(Self::Tree { object, node });
+        if let Some(node) = Self::from_target(scope, object) {
+            return Some(node);
         }
         throw_incompatible_method_receiver(scope, "Node", method);
         None
