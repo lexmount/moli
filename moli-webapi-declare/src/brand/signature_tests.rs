@@ -8,6 +8,7 @@ use crate::{
 };
 
 thread_local! {
+    pub(super) static COMMITS: Cell<usize> = const { Cell::new(0) };
     pub(super) static READ_IDS: Cell<usize> = const { Cell::new(0) };
     pub(super) static RESOLVED: Cell<usize> = const { Cell::new(0) };
     pub(super) static SIGNED: Cell<usize> = const { Cell::new(0) };
@@ -1602,5 +1603,92 @@ fn private_instances_keep_native_identity_and_each_realms_object_prototype() {
             let proxy = v8::Proxy::new(scope, plain, v8::Object::new(scope)).unwrap();
             assert!(!sample.is_instance(scope, proxy.into()));
         }
+    }
+}
+
+#[test]
+fn only_a_fresh_matching_factory_allocation_can_skip_the_identity_commit() {
+    use moli_v8_util::{
+        WebApiIntrinsicKind, WebApiIntrinsicLookup, install_web_api_intrinsic_resolver,
+        lookup_web_api_intrinsic,
+    };
+    use std::rc::Rc;
+
+    #[derive(crate::WebApiObject)]
+    #[webapi(interface = interfaces::Sample)]
+    struct SampleValue {
+        #[webapi(data_property)]
+        value: i32,
+    }
+    #[derive(crate::WebApiObject)]
+    #[webapi(interface = interfaces::Sibling)]
+    struct OtherValue {}
+
+    struct Factory(v8::Global<v8::FunctionTemplate>);
+    ensure_v8();
+    for canonical in [true, false] {
+        let mut isolate = v8::Isolate::new(Default::default());
+        v8::scope!(let scope, &mut isolate);
+        interfaces::CATALOG.install(scope, []).unwrap();
+        crate::enable_web_api_signatures(scope);
+        let sample = interfaces::Sample::DESCRIPTOR;
+        let sibling = interfaces::Sibling::DESCRIPTOR;
+        let owner = sample.illegal_constructor_template(scope);
+        let other = sibling.illegal_constructor_template(scope);
+        let contract = if canonical {
+            crate::WebApiConstructor::Canonical
+        } else {
+            crate::WebApiConstructor::Callback
+        };
+        register_web_api_constructor(scope, sample, contract(owner)).unwrap();
+        register_web_api_constructor(scope, sibling, contract(other)).unwrap();
+        let context = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        context.set_slot(Rc::new(Factory(v8::Global::new(scope, owner))));
+        install_web_api_intrinsic_resolver(scope, |scope, _, kind| {
+            assert!(matches!(kind, WebApiIntrinsicKind::Instance));
+            let factory = scope.get_current_context().get_slot::<Factory>().unwrap();
+            WebApiIntrinsicLookup::InstanceTemplate(v8::Local::new(scope, &factory.0))
+        });
+
+        COMMITS.set(0);
+        let first = SampleValue::new(41).bind(scope).unwrap();
+        let second = sample.new_instance(scope).unwrap();
+        let indexed = sample
+            .bind_indexed(scope, SampleValue::new(42), |_| unreachable!())
+            .unwrap();
+        assert_eq!(COMMITS.take(), if canonical { 0 } else { 3 });
+        assert_ne!(first, second);
+        assert_ne!(first, indexed);
+        for (obj, expected) in [(first, 41), (indexed, 42)] {
+            assert!(sample.is_instance(scope, obj));
+            assert_eq!(
+                obj.get(scope, v8str(scope, "value").into())
+                    .unwrap()
+                    .int32_value(scope),
+                Some(expected)
+            );
+        }
+        assert!(sample.is_instance(scope, second));
+        // Neither requesting the wrong interface from a resolver nor
+        // handing a different declaration to bind_indexed grants a brand.
+        assert!(OtherValue::new().bind(scope).is_err());
+        assert!(
+            sample
+                .bind_indexed(scope, OtherValue::new(), |_| unreachable!())
+                .is_err()
+        );
+        assert_eq!(COMMITS.take(), 2);
+
+        // Direct lookups still return a raw instance. An existing object
+        // cannot reuse a previous allocation's successful check.
+        let WebApiIntrinsicLookup::Managed(Some(raw)) =
+            lookup_web_api_intrinsic(scope, "Sample", WebApiIntrinsicKind::Instance)
+        else {
+            panic!("expected a raw instance")
+        };
+        SampleValue::new(43).initialize(scope, raw).unwrap();
+        assert_eq!(COMMITS.take(), 1);
+        assert!(sample.is_instance(scope, raw));
     }
 }

@@ -506,7 +506,7 @@ pub(crate) fn expand_webapi_object(input: DeriveInput) -> Result<proc_macro2::To
         .collect::<Result<Vec<_>, _>>()?;
     let initialize_brand = role.interface().map(|interface| {
         quote! {
-            <#interface>::DESCRIPTOR.initialize(scope, object)?;
+            __webapi_allocation.finish(scope, <#interface>::DESCRIPTOR)?;
         }
     });
     let signature = attrs.signature.then(|| {
@@ -525,11 +525,32 @@ pub(crate) fn expand_webapi_object(input: DeriveInput) -> Result<proc_macro2::To
             );
         }
     });
-    let initialize_body = quote! {
+    let fields = quote! {
         #signature
         #(#fields)*
         #initialize_brand
         ::std::result::Result::Ok(())
+    };
+    let (initialize_body, initialize_allocated) = if role.interface().is_some() {
+        (
+            quote! {
+                ::moli_webapi_declare::WebApiObjectDeclaration::initialize_allocated(
+                    self, scope, ::moli_webapi_declare::__private::WebApiAllocation::existing(object),
+                )
+            },
+            quote! {
+                fn initialize_allocated(
+                    &self,
+                    scope: &mut ::moli_webapi_declare::v8::PinScope<#method_scope_lifetime, '_>,
+                    __webapi_allocation: ::moli_webapi_declare::__private::WebApiAllocation<#method_scope_lifetime>,
+                ) -> ::std::result::Result<(), ::moli_webapi_declare::BindError> {
+                    let object = __webapi_allocation.object();
+                    #fields
+                }
+            },
+        )
+    } else {
+        (fields, quote!())
     };
     let mut trait_generics = generics.clone();
     if scope_lifetime.is_none() {
@@ -544,10 +565,14 @@ pub(crate) fn expand_webapi_object(input: DeriveInput) -> Result<proc_macro2::To
         ObjectRole::Instance(interface) if attrs.prototype.is_none() => {
             let required = attrs.require_prototype;
             quote! {
-                let (object, prototype_bound) = <#interface>::DESCRIPTOR.allocate(scope, #required)?;
+                let (__webapi_allocation, prototype_bound) =
+                    <#interface>::DESCRIPTOR.allocate_for_binding(scope, #required)?;
+                let object = __webapi_allocation.object();
                 #define_own_to_string_tag
                 #define_fallback_to_string_tag
-                self.initialize(scope, object)?;
+                ::moli_webapi_declare::WebApiObjectDeclaration::initialize_allocated(
+                    self, scope, __webapi_allocation,
+                )?;
             }
         }
         ObjectRole::Instance(interface) => quote! {
@@ -563,6 +588,8 @@ pub(crate) fn expand_webapi_object(input: DeriveInput) -> Result<proc_macro2::To
     let allocates = !matches!(role, ObjectRole::Fragment);
     let trait_impl = allocates.then(|| quote! {
         impl #trait_impl_generics ::moli_webapi_declare::WebApiObjectDeclaration<#method_scope_lifetime> for #struct_name #ty_generics #trait_where_clause {
+            #initialize_allocated
+
             fn initialize(
                 &self,
                 scope: &mut ::moli_webapi_declare::v8::PinScope<#method_scope_lifetime, '_>,

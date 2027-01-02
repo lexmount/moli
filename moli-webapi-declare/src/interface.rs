@@ -1,4 +1,6 @@
+use crate::brand::WebApiAllocation;
 use crate::{BindError, WebApiInstance, register_web_api_interfaces, v8};
+use moli_v8_util::{WebApiIntrinsicLookup, lookup_web_api_factory};
 
 /// A generated, immutable Web IDL inheritance forest in preorder.
 pub struct StaticInterfaceCatalog {
@@ -160,9 +162,9 @@ impl WebApiInterfaceDescriptor {
         self,
         scope: &mut v8::PinScope<'s, '_>,
     ) -> Result<v8::Local<'s, v8::Object>, BindError> {
-        let (object, _) = self.allocate(scope, true)?;
-        self.initialize(scope, object)?;
-        Ok(object)
+        let (allocation, _) = self.allocate_for_binding(scope, true)?;
+        allocation.finish(scope, self)?;
+        Ok(allocation.object())
     }
 
     /// Allocate an object whose prototype and members are supplied by the
@@ -184,49 +186,68 @@ impl WebApiInterfaceDescriptor {
         fields: impl crate::WebApiObjectDeclaration<'s>,
         install: fn(v8::Local<'_, v8::ObjectTemplate>),
     ) -> Result<v8::Local<'s, v8::Object>, BindError> {
-        use moli_v8_util::{WebApiIntrinsicKind, WebApiIntrinsicLookup, lookup_web_api_intrinsic};
-        let failed = || BindError::new(format!("failed to allocate `{}`", self.name()));
-        match lookup_web_api_intrinsic(scope, self.name(), WebApiIntrinsicKind::Instance) {
-            WebApiIntrinsicLookup::Managed(instance) => {
-                let object = instance.ok_or_else(failed)?;
-                fields.initialize(scope, object)?;
-                Ok(object)
-            }
-            WebApiIntrinsicLookup::Unmanaged => {
-                let template = crate::web_api_object_template(scope, 1);
-                install(template);
-                let object = template.new_instance(scope).ok_or_else(failed)?;
-                fields.bind_into(scope, object)?;
-                Ok(object)
-            }
+        if let Some(allocation) = self.managed_allocation(scope)? {
+            fields.initialize_allocated(scope, allocation)?;
+            return Ok(allocation.object());
         }
+        let template = crate::web_api_object_template(scope, 1);
+        install(template);
+        let object = template
+            .new_instance(scope)
+            .ok_or_else(|| self.allocation_failed())?;
+        fields.bind_into(scope, object)?;
+        Ok(object)
     }
 
-    /// The derive installs the declared fields before committing the brand.
+    fn allocation_failed(self) -> BindError {
+        BindError::new(format!("failed to allocate `{}`", self.name()))
+    }
+
+    fn managed_allocation<'s>(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+    ) -> Result<Option<WebApiAllocation<'s>>, BindError> {
+        match lookup_web_api_factory(scope, self.name()) {
+            WebApiIntrinsicLookup::Unmanaged => return Ok(None),
+            WebApiIntrinsicLookup::Managed(object) => object.map(WebApiAllocation::existing),
+            WebApiIntrinsicLookup::InstanceTemplate(template) => {
+                WebApiAllocation::from_template(scope, self, template)
+            }
+        }
+        .map(Some)
+        .ok_or_else(|| self.allocation_failed())
+    }
+
+    /// Raw factories which perform their own initialization keep the
+    /// existing object API.
     #[doc(hidden)]
     pub fn allocate<'s>(
         self,
         scope: &mut v8::PinScope<'s, '_>,
         require_prototype: bool,
     ) -> Result<(v8::Local<'s, v8::Object>, bool), BindError> {
-        use moli_v8_util::{WebApiIntrinsicKind, WebApiIntrinsicLookup, lookup_web_api_intrinsic};
-        match lookup_web_api_intrinsic(scope, self.name(), WebApiIntrinsicKind::Instance) {
-            WebApiIntrinsicLookup::Managed(Some(instance)) => Ok((instance, true)),
-            WebApiIntrinsicLookup::Managed(None) => Err(BindError::new(format!(
-                "failed to allocate `{}`",
-                self.name()
-            ))),
-            WebApiIntrinsicLookup::Unmanaged => {
-                let object = crate::brand::fallback_instance(scope, self)?;
-                let bound = if require_prototype {
-                    crate::set_required_interface_prototype(scope, object, self.name())?;
-                    true
-                } else {
-                    crate::set_interface_prototype(scope, object, self.name())
-                };
-                Ok((object, bound))
-            }
+        let (allocation, bound) = self.allocate_for_binding(scope, require_prototype)?;
+        Ok((allocation.object(), bound))
+    }
+
+    /// The derive installs the declared fields before committing the brand.
+    #[doc(hidden)]
+    pub fn allocate_for_binding<'s>(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        require_prototype: bool,
+    ) -> Result<(WebApiAllocation<'s>, bool), BindError> {
+        if let Some(allocation) = self.managed_allocation(scope)? {
+            return Ok((allocation, true));
         }
+        let object = crate::brand::fallback_instance(scope, self)?;
+        let bound = if require_prototype {
+            crate::set_required_interface_prototype(scope, object, self.name())?;
+            true
+        } else {
+            crate::set_interface_prototype(scope, object, self.name())
+        };
+        Ok((WebApiAllocation::existing(object), bound))
     }
 
     /// Build the public constructor for an interface with no Web IDL constructor.

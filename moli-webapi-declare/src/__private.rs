@@ -1,6 +1,6 @@
 pub use crate::brand::{
-    MemberSignature, invoke_factory_callback, plain_instance, prototype_member_signature,
-    prototype_signature, signed_instance, signed_receiver_ready,
+    MemberSignature, WebApiAllocation, invoke_factory_callback, plain_instance,
+    prototype_member_signature, prototype_signature, signed_instance, signed_receiver_ready,
 };
 pub use crate::callback::{
     invoke_checked_member_callback, invoke_member_callback, invoke_promise_callback,

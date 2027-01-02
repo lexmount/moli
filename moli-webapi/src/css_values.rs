@@ -255,15 +255,21 @@ pub fn bind_unit_value<'s>(
     value: f64,
     unit: v8::Local<'s, v8::String>,
 ) -> v8::Local<'s, v8::Object> {
-    let object = receiver.unwrap_or_else(|| {
-        web_api_interfaces::CSSUnitValue::DESCRIPTOR
-            .allocate(scope, false)
-            .expect("CSSUnitValue allocation")
-            .0
-    });
-    web_api_interfaces::CSSUnitValue::DESCRIPTOR
-        .initialize(scope, object)
-        .expect("CSSUnitValue declaration should bind");
+    let interface = web_api_interfaces::CSSUnitValue::DESCRIPTOR;
+    let object = if let Some(object) = receiver {
+        interface
+            .initialize(scope, object)
+            .expect("CSSUnitValue receiver");
+        object
+    } else {
+        let (allocation, _) = interface
+            .allocate_for_binding(scope, false)
+            .expect("CSSUnitValue allocation");
+        allocation
+            .finish(scope, interface)
+            .expect("CSSUnitValue declaration should bind");
+        allocation.object()
+    };
     UnitValueSlots::new(scope).write(scope, object, value, unit)
 }
 

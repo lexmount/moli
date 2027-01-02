@@ -1383,6 +1383,65 @@ fn private_instance<'s>(
         .ok_or_else(|| BindError::new("failed to allocate private Web API instance"))
 }
 
+/// An allocation proof is scoped to one freshly created object. Only
+/// this module can associate a static identity with the result. Arbitrary
+/// host objects still pass through the complete initialization check.
+#[doc(hidden)]
+#[derive(Clone, Copy)]
+pub struct WebApiAllocation<'s> {
+    object: v8::Local<'s, v8::Object>,
+    owner: Option<(&'static StaticInterfaceCatalog, usize)>,
+}
+
+impl<'s> WebApiAllocation<'s> {
+    pub fn existing(object: v8::Local<'s, v8::Object>) -> Self {
+        Self {
+            object,
+            owner: None,
+        }
+    }
+
+    pub fn object(self) -> v8::Local<'s, v8::Object> {
+        self.object
+    }
+
+    pub(crate) fn from_template(
+        scope: &mut v8::PinScope<'s, '_>,
+        interface: WebApiInterfaceDescriptor,
+        template: v8::Local<'s, v8::FunctionTemplate>,
+    ) -> Option<Self> {
+        let object = template.instance_template(scope).new_instance(scope)?;
+        let owner = scope
+            .get_slot::<Rc<RefCell<TypeRegistry>>>()
+            .and_then(|registry| {
+                let registry = registry.borrow();
+                let catalog = registry.types.catalog?;
+                let id = interface.index_in(catalog)?;
+                let constructors = registry.constructors.get(id)?;
+                let [registered] = constructors.exact.as_slice() else {
+                    return None;
+                };
+                (constructors.identity == Identity::Template && *registered == template)
+                    .then_some((catalog, id))
+            });
+        Some(Self { object, owner })
+    }
+
+    pub fn finish(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        interface: WebApiInterfaceDescriptor,
+    ) -> Result<(), BindError> {
+        if self
+            .owner
+            .is_some_and(|(catalog, id)| interface.index_in(catalog) == Some(id))
+        {
+            return Ok(());
+        }
+        interface.initialize(scope, self.object)
+    }
+}
+
 /// A canonical hidden template can describe a static fallback without
 /// consuming a field. Dynamic or standalone hosts may still refine a shell.
 pub(crate) fn fallback_instance<'s>(
@@ -1957,6 +2016,8 @@ fn commit_identity<'s>(
     id: usize,
     interface: &str,
 ) -> Result<(), BindError> {
+    #[cfg(test)]
+    signature_tests::COMMITS.update(|n| n + 1);
     if let Some(concrete) = registry.payload_id(scope, object, None) {
         return registry
             .types

@@ -52,6 +52,17 @@ pub trait WebApiFunctionTemplateDeclaration {
 /// the receiver's prototype, while `bind_into` applies the declared prototype
 /// and tag to a caller-supplied object.
 pub trait WebApiObjectDeclaration<'s> {
+    /// Apply instance fields to a fresh factory allocation. Manual
+    /// implementations get the same checked path as an existing object.
+    #[doc(hidden)]
+    fn initialize_allocated(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        allocation: crate::__private::WebApiAllocation<'s>,
+    ) -> Result<(), BindError> {
+        self.initialize(scope, allocation.object())
+    }
+
     fn initialize(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
