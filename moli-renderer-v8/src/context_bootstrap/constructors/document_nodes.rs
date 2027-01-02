@@ -23,8 +23,8 @@ struct CommentConstructorArgs {
 struct ProcessingInstructionConstructorArgs {
     #[webidl(required, converter = "raw")]
     target: webidl::DomString16,
-    #[webidl(default = "")]
-    data: String,
+    #[webidl(default = webidl::DomString16(Vec::new()), converter = "raw")]
+    data: webidl::DomString16,
 }
 
 // V8 returns the provisional receiver when a constructor returns a primitive.
@@ -149,13 +149,19 @@ pub(in crate::context_bootstrap) fn processing_instruction_constructor_callback<
 ) {
     construct_node(scope, args, rv, "ProcessingInstruction", |scope, args| {
         let parsed = webidl::parse_args::<ProcessingInstructionConstructorArgs>(scope, args)?;
+        let units = parsed.data.0;
+        let data = crate::util::string_from_utf16_units_lossy(&units);
         let target = crate::native_bridge::document::validate_processing_instruction(
             scope,
             &parsed.target.0,
-            &parsed.data,
+            &data,
         )?;
         create_node(scope, |host, document| {
-            host.create_processing_instruction_for_document(document, &target, &parsed.data)
+            let handle = host.create_processing_instruction_for_document(document, &target, &data);
+            if crate::util::utf16_units_contain_unpaired_surrogate(&units) {
+                host.remember_unpaired_character_data(handle, units);
+            }
+            handle
         })
     });
 }
