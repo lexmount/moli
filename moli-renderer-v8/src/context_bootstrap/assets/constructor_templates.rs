@@ -89,7 +89,7 @@ pub(in crate::context_bootstrap) fn build_constructor_template<'s>(
         scope,
         spec,
         TemplateBuildProfile::Window,
-        WebApiConstructor::Callback,
+        WebApiConstructor::Canonical,
     )
 }
 
@@ -1299,7 +1299,7 @@ pub(in crate::context_bootstrap) fn build_constructor_template_with_callback<'s>
     let template = v8::FunctionTemplate::builder(callback)
         .length(length)
         .build(scope);
-    finalize_constructor_template(scope, spec, template.into(), profile)
+    finalize_constructor_template(scope, spec, WebApiConstructor::Canonical(template), profile)
 }
 
 fn finalize_constructor_template<'s>(

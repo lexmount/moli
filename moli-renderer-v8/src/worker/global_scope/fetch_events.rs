@@ -34,7 +34,7 @@ pub(super) fn install_service_worker_fetch_event_constructor<'s>(
 ) -> Result<()> {
     let template = FetchEventTemplateDeclaration::build_with_constructor(
         scope,
-        moli_webapi_declare::WebApiConstructor::Initialized,
+        moli_webapi_declare::WebApiConstructor::Canonical,
     );
     template.inherit(parent);
     moli_webapi::events::fetch::install_value_template_bindings(scope, template);

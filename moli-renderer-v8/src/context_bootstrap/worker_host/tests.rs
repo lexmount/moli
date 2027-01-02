@@ -3,11 +3,7 @@ use std::time::Duration;
 
 use tokio::time::sleep;
 
-use crate::context_bootstrap::worker_host::{
-    constructor::{WorkerEventHandlers, worker_constructor_callback},
-    dispatch::dispatch_worker_messages,
-    methods::{worker_post_message_callback, worker_terminate_callback},
-};
+use crate::context_bootstrap::worker_host::dispatch::dispatch_worker_messages;
 use crate::ensure_v8_for_test as ensure_v8;
 
 /// Create an isolate + context with the Worker constructor installed.
@@ -25,57 +21,11 @@ fn setup_worker_context() -> (v8::OwnedIsolate, v8::Global<v8::Context>) {
         let scope = pin!(v8::HandleScope::new(&mut isolate));
         let scope = &mut scope.init();
 
-        // Build Worker constructor via FunctionTemplate so prototype methods work.
-        let worker_tmpl = v8::FunctionTemplate::builder(worker_constructor_callback)
-            .length(1)
-            .build(scope);
-        let event_target = crate::context_bootstrap::prepare_worker_event_target_template(
-            scope,
-            crate::context_bootstrap::exposed_interfaces::RealmKind::DedicatedWorker,
-        )
-        .expect("standalone Worker tests need the inherited EventTarget template");
-        worker_tmpl.inherit(event_target);
-        moli_webapi_declare::register_web_api_constructor(
-            scope,
-            crate::web_api_interfaces::Worker::DESCRIPTOR,
-            worker_tmpl,
-        )
-        .unwrap();
-
-        let class_name = v8::String::new(scope, "Worker").unwrap();
-        worker_tmpl.set_class_name(class_name);
-
-        WorkerEventHandlers::initialize_instance_template(scope, worker_tmpl);
-
-        // Install prototype methods.
-        let proto = worker_tmpl.prototype_template(scope);
-        let pm_key = v8::String::new(scope, "postMessage").unwrap();
-        proto.set(
-            pm_key.into(),
-            v8::FunctionTemplate::builder(worker_post_message_callback)
-                .length(1)
-                .build(scope)
-                .into(),
-        );
-        let term_key = v8::String::new(scope, "terminate").unwrap();
-        proto.set(
-            term_key.into(),
-            v8::FunctionTemplate::builder(worker_terminate_callback)
-                .length(0)
-                .build(scope)
-                .into(),
-        );
-
+        // Use the dedicated worker registry for all constructors. Installing
+        // separate templates here would give instances a second native owner.
         let context = v8::Context::new(scope, Default::default());
         let ctx_scope = &mut v8::ContextScope::new(scope, context);
         let global = context.global(ctx_scope);
-        let event_target_constructor = event_target.get_function(ctx_scope).unwrap();
-        let _ = global.set(
-            ctx_scope,
-            crate::util::v8str(ctx_scope, "EventTarget").into(),
-            event_target_constructor.into(),
-        );
-
         crate::context_bootstrap::exposed_interfaces::install_worker_exposed_interfaces(
             ctx_scope,
             global,
@@ -83,25 +33,6 @@ fn setup_worker_context() -> (v8::OwnedIsolate, v8::Global<v8::Context>) {
             false,
         )
         .expect("standalone Worker tests need intrinsic event constructors");
-        install_dom_exception(ctx_scope, global);
-        let form_data_template =
-            crate::context_bootstrap::build_named_constructor_template(ctx_scope, "FormData")
-                .expect("FormData template");
-        let form_data = form_data_template
-            .get_function(ctx_scope)
-            .expect("FormData constructor");
-        let _ = global.define_own_property(
-            ctx_scope,
-            v8::String::new(ctx_scope, "FormData").unwrap().into(),
-            form_data.into(),
-            v8::PropertyAttribute::DONT_ENUM,
-        );
-
-        // Install Worker constructor on global.
-        let worker_fn = worker_tmpl.get_function(ctx_scope).unwrap();
-        let worker_key = v8::String::new(ctx_scope, "Worker").unwrap();
-        let _ = global.set(ctx_scope, worker_key.into(), worker_fn.into());
-
         // Install __drainWorkerMessages helper (calls dispatch_worker_messages)
         let drain_fn = v8::Function::new(ctx_scope, drain_worker_messages_callback).unwrap();
         let drain_key = v8::String::new(ctx_scope, "__drainWorkerMessages").unwrap();
@@ -130,6 +61,11 @@ fn worker_exposure_initializes_value_events_before_native_delivery() {
             &mut isolate,
             &context,
             r#"(() => {
+            const form = new FormData();
+            form.append('name', 'value');
+            const exception = new DOMException('message', 'AbortError');
+            if (form.get('name') !== 'value' || exception.name !== 'AbortError' ||
+                !(Worker.prototype instanceof EventTarget)) return false;
             const error = new ErrorEvent('error', {message: 'worker', lineno: 4});
             const close = new CloseEvent('close', {code: 1000, wasClean: true});
             return error instanceof Event && error.message === 'worker' && error.lineno === 4
@@ -138,21 +74,6 @@ fn worker_exposure_initializes_value_events_before_native_delivery() {
         })()"#
         ),
         "true"
-    );
-}
-
-fn install_dom_exception<'s>(scope: &mut v8::PinScope<'s, '_>, global: v8::Local<'s, v8::Object>) {
-    let template =
-        crate::context_bootstrap::build_named_constructor_template(scope, "DOMException")
-            .expect("DOMException template");
-    let constructor = template
-        .get_function(scope)
-        .expect("DOMException constructor");
-    let _ = global.define_own_property(
-        scope,
-        v8::String::new(scope, "DOMException").unwrap().into(),
-        constructor.into(),
-        v8::PropertyAttribute::DONT_ENUM,
     );
 }
 

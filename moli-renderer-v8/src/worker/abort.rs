@@ -1,10 +1,9 @@
 use crate::abort_signal_route::AbortAlgorithm;
-use moli_webapi_declare::WebApiInstance;
 use std::collections::HashMap;
 use std::{cell::RefCell, rc::Rc};
 
 use crate::exception_reporting::invoke_callback;
-use crate::util::{get_private_value, set_private_value, v8str};
+use crate::util::{get_private_value, set_private_value, throw_type_error, v8str};
 use crate::webidl;
 
 use super::global_scope::{
@@ -455,12 +454,23 @@ pub(crate) fn worker_abort_controller_constructor_callback<'s>(
         ));
         return;
     }
+    // V8 returns the provisional receiver if a constructor returns undefined.
+    // Never publish a controller without an attached signal.
     let Some(store) = worker_abort_store(scope) else {
-        rv.set_undefined();
+        throw_type_error(scope, "AbortController requires an active worker");
         return;
     };
-    let Some(signal) = create_signal(scope, &mut store.borrow_mut(), false, None) else {
-        rv.set(args.this().into());
+    let signal = {
+        v8::tc_scope!(let caught, scope);
+        let signal = create_signal(caught, &mut store.borrow_mut(), false, None);
+        if caught.has_caught() {
+            let _ = caught.rethrow();
+            return;
+        }
+        signal
+    };
+    let Some(signal) = signal else {
+        throw_type_error(scope, "Failed to initialize AbortController signal");
         return;
     };
     store
@@ -471,11 +481,10 @@ pub(crate) fn worker_abort_controller_constructor_callback<'s>(
 
 pub(crate) fn worker_abort_controller_signal_getter<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let controller = instance.target();
+    let controller = args.this();
     match get_private_value(scope, controller, WORKER_ABORT_CONTROLLER_SIGNAL_SLOT) {
         Some(value) => rv.set(value),
         None => {
@@ -489,7 +498,6 @@ pub(crate) fn worker_abort_controller_signal_getter<'s>(
 
 pub(crate) fn worker_abort_controller_abort_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
     args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
@@ -497,7 +505,7 @@ pub(crate) fn worker_abort_controller_abort_callback<'s>(
         rv.set_undefined();
         return;
     };
-    let controller = instance.target();
+    let controller = args.this();
     let Some(controller_id) = WorkerAbortStore::controller_id_from_object(scope, controller) else {
         rv.set_undefined();
         return;
@@ -643,20 +651,18 @@ pub(crate) fn initialize_worker_dependent_abort_signal<'s>(
 
 pub(crate) fn worker_abort_signal_aborted_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    rv.set_bool(worker_abort_signal_aborted(scope, instance.target()));
+    rv.set_bool(worker_abort_signal_aborted(scope, args.this()));
 }
 
 pub(crate) fn worker_abort_signal_reason_getter_function<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let Some(reason) = worker_abort_signal_reason(scope, instance.target()) else {
+    let Some(reason) = worker_abort_signal_reason(scope, args.this()) else {
         rv.set_undefined();
         return;
     };
@@ -665,11 +671,10 @@ pub(crate) fn worker_abort_signal_reason_getter_function<'s>(
 
 pub(crate) fn worker_abort_signal_throw_if_aborted_callback<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    instance: WebApiInstance<'s>,
-    _args: v8::FunctionCallbackArguments<'s>,
+    args: v8::FunctionCallbackArguments<'s>,
     mut rv: v8::ReturnValue<'_, v8::Value>,
 ) {
-    let signal = instance.target();
+    let signal = args.this();
     let Some(reason) =
         worker_abort_store(scope).and_then(|store| store.borrow().signal_reason(scope, signal))
     else {
