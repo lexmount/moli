@@ -1,6 +1,8 @@
 use super::*;
 use crate::native_bridge::LayoutPublicationRequest;
-use moli_layout::{LayoutFlushReason, PaintViewport};
+use moli_layout::{
+    LayoutFlushReason, PaintBrush, PaintColor, PaintFragment, PaintRect, PaintShape, PaintViewport,
+};
 
 /// Every letter is 12 pixels wide. A field has 90 pixels for its text and 14
 /// pixels of padding.
@@ -215,6 +217,70 @@ fn assert_red_area(
                 x.contains(&col) && y.contains(&row),
                 "{case} at ({col}, {row}): {pixel:?}"
             );
+        }
+    }
+}
+
+/// The only thing that these pages paint red is the caret.
+fn red_caret(vm: &mut ScriptVm) -> PaintRect {
+    let snapshot = vm
+        .paint_layout_snapshot(
+            PaintViewport::new(128, 128, 1.0),
+            LayoutFlushReason::Screenshot,
+            LayoutPublicationRequest::Screen,
+        )
+        .unwrap()
+        .unwrap();
+    let carets = snapshot
+        .fragments
+        .iter()
+        .filter_map(|fragment| match fragment {
+            PaintFragment::Fill {
+                shape: PaintShape::Rect(rect),
+                brush: PaintBrush::Solid(color),
+                transform,
+                ..
+            } if *color == PaintColor::new(1.0, 0.0, 0.0, 1.0) => {
+                Some(transform.map_rect(*rect).bounding_rect())
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+
+    assert_eq!(carets.len(), 1, "{carets:?}");
+    carets[0]
+}
+
+/// Typing the first letter must not move the caret, also when the line is
+/// lower than the font or has a fraction of a pixel.
+#[test]
+fn an_empty_field_has_the_caret_of_a_field_with_text() {
+    for (tag, top) in [("input", 8.0), ("textarea", 2.0)] {
+        let mut vm = page(&format!(
+            "<style>
+                {tag} {{ display:block; appearance:none; font:20px/24px MoliAhem;
+                    box-sizing:border-box; width:104px; height:40px; border:0;
+                    padding:2px 10px 2px 4px; outline:none; caret-color:red }}
+            </style><{tag} id=field></{tag}>"
+        ));
+        vm.eval("field.focus()").unwrap();
+
+        assert_eq!(
+            red_caret(&mut vm),
+            PaintRect::new(4.0, top, 1.5, 24.0),
+            "{tag}"
+        );
+
+        for line_height in ["24px", "32px", "10px", "17.5px", "normal"] {
+            vm.eval(&format!(
+                "field.style.lineHeight = '{line_height}'; field.value = ''"
+            ))
+            .unwrap();
+            let empty = red_caret(&mut vm);
+            vm.eval("field.value = 'a'; field.setSelectionRange(0, 0)")
+                .unwrap();
+
+            assert_eq!(empty, red_caret(&mut vm), "{tag} {line_height}");
         }
     }
 }

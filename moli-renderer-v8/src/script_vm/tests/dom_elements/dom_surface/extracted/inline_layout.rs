@@ -1765,3 +1765,81 @@ fn hanging_trailing_spaces_do_not_contribute_to_scrollable_overflow() {
     }
     assert!(mismatches.is_empty(), "{mismatches:#?}");
 }
+
+fn list_item_vm(markup: &str) -> StandaloneScriptVmHarness {
+    let mut vm = new_parsed_test_vm(
+        "https://empty-list-item.test/",
+        &format!(
+            "<!doctype html><style>body{{margin:0;font:16px/20px sans-serif}}</style>{markup}"
+        ),
+    );
+    vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+    vm
+}
+
+#[test]
+fn an_empty_list_item_has_one_line_for_its_marker() {
+    let mut vm = list_item_vm("<ul style='margin:0'><li id=item></li><li>next</li></ul>");
+
+    for (change, height) in [
+        ("''", "20"),
+        ("item.innerHTML = '<span></span>'", "20"),
+        ("item.innerHTML = '<bdi></bdi>'", "20"),
+        ("item.innerHTML = 'a<br>b'", "40"),
+        ("item.innerHTML = '<p style=\"margin:0\">a</p>'", "20"),
+        ("item.textContent = ''", "20"),
+        ("item.style.listStyle = 'none'", "0"),
+        ("item.style.listStyle = 'decimal'", "20"),
+        ("item.style.display = 'block'", "0"),
+    ] {
+        vm.eval(change).unwrap();
+        assert_eq!(
+            vm.eval("String(item.offsetHeight)").unwrap(),
+            height,
+            "{change}"
+        );
+    }
+}
+
+#[test]
+fn an_empty_inline_element_makes_the_line_of_a_list_item_higher() {
+    for (doctype, height) in [("<!doctype html>", "60"), ("", "20")] {
+        let mut vm = new_parsed_test_vm(
+            "https://empty-list-item.test/",
+            &format!(
+                "{doctype}<style>ul{{margin:0;font:16px/20px sans-serif}}</style>
+                 <ul><li id=item><span style='font-size:40px;line-height:60px'></span></li></ul>"
+            ),
+        );
+        vm.set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+
+        assert_eq!(
+            vm.eval("String(item.offsetHeight)").unwrap(),
+            height,
+            "{doctype}"
+        );
+    }
+}
+
+#[test]
+fn an_empty_list_item_has_one_line_in_vertical_text() {
+    for mode in ["vertical-rl", "vertical-lr"] {
+        let mut vm = list_item_vm(&format!(
+            "<ul style='margin:0;width:200px;height:200px;writing-mode:{mode}'>
+                <li id=item></li><li id=next>next</li></ul>"
+        ));
+
+        for contents in ["", "<span></span>"] {
+            vm.eval(&format!("item.innerHTML = '{contents}'")).unwrap();
+            assert_eq!(
+                vm.eval(
+                    "[item.offsetWidth, next.offsetWidth,
+                        Math.abs(item.offsetLeft - next.offsetLeft)].join()"
+                )
+                .unwrap(),
+                "20,20,20",
+                "{mode} {contents}"
+            );
+        }
+    }
+}
