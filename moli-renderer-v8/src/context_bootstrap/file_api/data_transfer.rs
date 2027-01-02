@@ -687,6 +687,7 @@ pub(in crate::context_bootstrap) fn data_transfer_constructor_callback<'s>(
     )
     .is_none()
     {
+        throw_type_error(scope, "Failed to initialize DataTransfer state.");
         return;
     }
     rv.set(args.this().into());

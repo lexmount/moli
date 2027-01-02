@@ -19,9 +19,11 @@ pub(in crate::context_bootstrap) fn message_channel_constructor_callback<'s>(
             // A retained constructor still creates branded objects after its
             // document is destroyed, but those ports have no live endpoint.
             let Some(port1) = new_detached_message_port_object(scope) else {
+                throw_type_error(scope, "Failed to initialize detached message ports.");
                 return;
             };
             let Some(port2) = new_detached_message_port_object(scope) else {
+                throw_type_error(scope, "Failed to initialize detached message ports.");
                 return;
             };
             initialize_message_channel(scope, args.this(), port1, port2)
