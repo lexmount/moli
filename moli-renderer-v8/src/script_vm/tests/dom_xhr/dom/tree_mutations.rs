@@ -1900,3 +1900,28 @@ fn windowless_replace_child_adopts_a_fragment_and_records_both_nodes() {
     ).unwrap();
     assert_eq!(result, "true|true|true|2|true|true");
 }
+
+#[test]
+fn auto_direction_reacts_to_changes_in_assigned_text() {
+    let mut vm = new_parsed_test_vm(
+        "https://dom.test/",
+        "<!doctype html><body><div><span dir=auto>123 שלום</span></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const host = document.querySelector('div');
+  host.attachShadow({mode:'open'}).innerHTML = '<slot></slot>';
+  const child = host.firstChild;
+  const rtl = child.matches(':dir(rtl)');
+  child.firstChild.data = '123 abc';
+  const ltr = child.matches(':dir(ltr)');
+  child.firstChild.replaceData(0, child.textContent.length, '42 שלום');
+  return [rtl, ltr, child.matches(':dir(rtl)')].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true|true|true");
+}
