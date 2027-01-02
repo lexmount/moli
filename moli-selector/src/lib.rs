@@ -342,6 +342,42 @@ mod tests {
     }
 
     #[test]
+    fn deep_ancestor_filter_clears_after_returning_to_a_shallow_sibling() {
+        use style::bloom::{StyleBloom, each_relevant_element_hash};
+        use style::dom::TNode;
+
+        let url = url::Url::parse("https://example.test/").unwrap();
+        let mut host = DomHost::from_dom(NativeDom::new_html(url));
+        host.reset_html_document_shell();
+        let body = host.document_body_handle().unwrap();
+        let mut deep = body;
+        for _ in 0..260 {
+            let child = host.create_element("div");
+            assert!(host.append_child(deep, child));
+            deep = child;
+        }
+        let sibling = host.create_element("span");
+        assert!(host.append_child(body, sibling));
+
+        let adapter = StyloDomStyleAdapter::new();
+        adapter.with_bound_host(&host, |adapter| {
+            let deep = adapter.element(&host, deep).unwrap();
+            let sibling = adapter.element(&host, sibling).unwrap();
+            let mut bloom = StyleBloom::new();
+            bloom.rebuild(deep);
+            each_relevant_element_hash(deep, |hash| {
+                assert!(bloom.filter().might_contain_hash(hash));
+            });
+
+            bloom.insert_parents_recovering(sibling, sibling.as_node().depth());
+            bloom.clear();
+            each_relevant_element_hash(deep, |hash| {
+                assert!(!bloom.filter().might_contain_hash(hash));
+            });
+        });
+    }
+
+    #[test]
     fn stylo_inheritance_crosses_shadow_roots_without_changing_selector_parents() {
         for mode in ["open", "closed"] {
             for connected in [false, true] {
