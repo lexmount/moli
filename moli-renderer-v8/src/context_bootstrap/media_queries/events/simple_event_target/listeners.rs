@@ -2,7 +2,8 @@ use super::*;
 use crate::abort_signal_route::ResolvedAbortSignal;
 use crate::callback_invocation::CallbackInvocation;
 use crate::event_listener_args::{
-    AddEventListenerArgs, EventType, EventTypeKey, RemoveEventListenerArgs, parse_listener_args,
+    AddEventListenerArgs, EventType, EventTypeKey, ListenerKey, RemoveEventListenerArgs,
+    parse_listener_args,
 };
 use crate::util::{get_private_value, set_private_value, v8_string};
 use crate::webidl;
@@ -216,11 +217,13 @@ pub(super) fn simple_object_event_target_add_listener_for_target<'s>(
     let Some(listener) = call.listener else {
         return;
     };
+    let mut buffer = [std::mem::MaybeUninit::uninit(); 64];
+    let event_type = ListenerKey::new(scope, call.event_type, &mut buffer);
     let listener = simple_object_event_listener_parts(scope, listener);
     simple_object_event_target_register_resolved_listener(
         scope,
         target,
-        &call.event_type,
+        &event_type,
         listener,
         call.options.options,
         call.options.signal,
@@ -343,11 +346,13 @@ pub(super) fn simple_object_event_target_remove_listener_in_registry<'s>(
     let Some(listener) = call.listener else {
         return;
     };
+    let mut buffer = [std::mem::MaybeUninit::uninit(); 64];
+    let event_type = ListenerKey::new(scope, call.event_type, &mut buffer);
     let listener = listener.callback().into();
     simple_object_event_remove_listener_from_registry(
         scope,
         registry,
-        &call.event_type,
+        &event_type,
         listener,
         call.options.capture,
     );

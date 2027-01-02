@@ -20,17 +20,33 @@ impl EventType {
     }
 }
 
-impl<'s> webidl::WebIdlConverter<'s> for EventType {
-    type Options = webidl::StringOptions;
+// The Web IDL conversion produces a local DOMString. Keep that exact key
+// through option getters and reentry. Only native consumers need UTF-8.
+pub(crate) struct ListenerKey<'s, 'a> {
+    value: v8::Local<'s, v8::String>,
+    label: std::borrow::Cow<'a, str>,
+}
 
-    fn convert(
+impl<'s, 'a> ListenerKey<'s, 'a> {
+    pub(crate) fn new(
         scope: &mut v8::PinScope<'s, '_>,
-        value: v8::Local<'s, v8::Value>,
-        context: webidl::Context,
-        options: &Self::Options,
-    ) -> Result<Self, webidl::WebIdlError> {
-        let text = v8::Local::<v8::String>::convert(scope, value, context, options)?;
-        Ok(Self::from_v8(scope, text))
+        value: v8::Local<'s, v8::String>,
+        buffer: &'a mut [std::mem::MaybeUninit<u8>; 64],
+    ) -> Self {
+        Self {
+            value,
+            label: value.to_rust_cow_lossy(scope, buffer),
+        }
+    }
+}
+
+impl EventTypeKey for ListenerKey<'_, '_> {
+    fn label(&self) -> &str {
+        &self.label
+    }
+
+    fn to_v8<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::String>> {
+        Some(v8::Local::new(scope, self.value))
     }
 }
 
@@ -91,7 +107,7 @@ pub(crate) fn parse_listener_args<'s, T: webidl::WebIdlArguments<'s>>(
 #[webidl(prefix = "EventTarget.addEventListener")]
 pub(crate) struct AddEventListenerArgs<'s> {
     #[webidl(required, name = "type", converter = "raw")]
-    pub(crate) event_type: EventType,
+    pub(crate) event_type: v8::Local<'s, v8::String>,
     #[webidl(required, converter = "raw", nullable)]
     pub(crate) listener: Option<webidl::LocalWebIdlCallbackInterface<'s>>,
     #[webidl(with = add_event_listener_options)]
@@ -102,9 +118,9 @@ pub(crate) struct AddEventListenerArgs<'s> {
 #[webidl(prefix = "EventTarget.removeEventListener")]
 pub(crate) struct RemoveEventListenerArgs<'s> {
     #[webidl(required, name = "type", converter = "raw")]
-    pub(crate) event_type: EventType,
+    pub(crate) event_type: v8::Local<'s, v8::String>,
     #[webidl(required, converter = "raw", nullable)]
-    pub(crate) listener: Option<webidl::LocalWebIdlCallbackInterface<'s>>,
+    pub(crate) listener: Option<webidl::CallbackInterfaceIdentity<'s>>,
     #[webidl(with = webidl::event_listener_options)]
     pub(crate) options: webidl::EventListenerOptions,
 }

@@ -79,8 +79,8 @@ mod traits;
 mod types;
 
 pub use convert::{
-    argument, argument_with_options, convert, convert_optional_sequence, convert_with_options,
-    legacy_bool_member_or, legacy_number_member_or, legacy_optional_member,
+    CallbackInterfaceIdentity, argument, argument_with_options, convert, convert_optional_sequence,
+    convert_with_options, legacy_bool_member_or, legacy_number_member_or, legacy_optional_member,
     legacy_optional_member_or, legacy_optional_member_or_with_options,
     legacy_optional_member_with_options, legacy_string_member_or, non_negative_milliseconds_arg,
     number_arg_or, number_or, optional_argument_or, optional_member, optional_member_or,

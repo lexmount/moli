@@ -192,16 +192,19 @@ pub(super) fn event_target_add_event_listener_callback<'s>(
         throw_type_error(scope, "Illegal invocation");
         return;
     };
+    let mut buffer = [std::mem::MaybeUninit::uninit(); 64];
+    let event_type = call.event_type.to_rust_cow_lossy(scope, &mut buffer);
+    let event_type = event_type.as_ref();
     let passive = options
         .passive
-        .unwrap_or_else(|| default_passive_value(host, target, call.event_type.as_str_lossy()));
+        .unwrap_or_else(|| default_passive_value(host, target, event_type));
     let callback = listener.callback();
     let callback_relevant_context = listener.relevant_context();
     let incumbent_context = listener.incumbent_context();
     let Some(callback_id) = host.register_target_event_listener(
         scope,
         target,
-        call.event_type.as_str_lossy(),
+        event_type,
         callback,
         callback_relevant_context,
         incumbent_context,
@@ -217,17 +220,17 @@ pub(super) fn event_target_add_event_listener_callback<'s>(
             signal,
             owner,
             target,
-            call.event_type.as_str_lossy(),
+            event_type,
             callback_id,
             capture,
         );
     }
-    if child_window_target.is_none() && call.event_type.as_str_lossy() == "animationstart" {
+    if child_window_target.is_none() && event_type == "animationstart" {
         queue_animation_start_for_listener_target(scope, host_ptr, target);
     }
     if child_window_target.is_none()
         && matches!(
-            call.event_type.as_str_lossy(),
+            event_type,
             "transitionrun" | "transitionstart" | "transitionend" | "transitioncancel"
         )
     {
@@ -313,13 +316,10 @@ pub(super) fn event_target_remove_event_listener_callback<'s>(
         return;
     };
     let callback = listener.callback();
-    host.remove_registered_event_listener(
-        scope,
-        target,
-        call.event_type.as_str_lossy(),
-        callback,
-        capture,
-    );
+    let mut buffer = [std::mem::MaybeUninit::uninit(); 64];
+    let event_type = call.event_type.to_rust_cow_lossy(scope, &mut buffer);
+    let event_type = event_type.as_ref();
+    host.remove_registered_event_listener(scope, target, event_type, callback, capture);
 }
 
 pub(super) fn event_target_dispatch_event_callback<'s>(
