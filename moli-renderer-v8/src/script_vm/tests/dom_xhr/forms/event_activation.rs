@@ -1205,3 +1205,32 @@ fn range_step_base_uses_the_minimum_after_attribute_changes() {
         .unwrap();
     assert_eq!(result, "4|6|5|3|9");
 }
+
+#[test]
+fn canceling_a_popover_button_command_keeps_the_invoked_target_closed() {
+    let mut vm = new_parsed_test_vm(
+        "https://forms.test/",
+        r#"<!doctype html><body><button commandfor="pop" command="toggle-popover"></button><div id="pop" popover></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const button = document.querySelector('button');
+  const popup = document.querySelector('[popover]');
+  const log = [];
+  popup.addEventListener('command', e => log.push(e.command));
+  popup.addEventListener('command', e => e.preventDefault(), {once: true});
+  button.click();
+  log.push(popup.matches(':popover-open'));
+  button.click();
+  log.push(popup.matches(':popover-open'));
+  popup.hidePopover();
+  log.push(popup.matches(':popover-open'));
+  return log.join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "toggle-popover|false|toggle-popover|true|false");
+}
