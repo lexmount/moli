@@ -38,6 +38,67 @@ async fn pointer_capture_arguments_use_native_receiver_and_webidl_conversion() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn raw_update_observers_control_when_capture_release_takes_effect() {
+    let deferred = "got move@outer lost move@inner";
+    let immediate = "got raw@outer lost move@inner raw@inner move@inner";
+    for (setup, expected) in [
+        ("", deferred),
+        ("other.addEventListener('pointerrawupdate', raw)", deferred),
+        (
+            "outer.addEventListener('pointerrawupdate', raw);
+             outer.removeEventListener('pointerrawupdate', raw)",
+            deferred,
+        ),
+        (
+            "window.addEventListener('pointerrawupdate', raw, {capture: true, once: true})",
+            "got raw@outer lost move@inner move@inner",
+        ),
+        ("outer.onpointerrawupdate = raw", immediate),
+        (
+            "outer.setAttribute('onpointerrawupdate', 'raw(event)')",
+            immediate,
+        ),
+    ] {
+        let mut vm = new_rendered_test_vm(
+            "https://raw-update-capture.test/",
+            r#"<div id="outer"><div id="inner" style="width:160px;height:160px"></div></div>
+               <div id="other"></div>"#,
+        );
+        vm.eval(
+            r#"
+            const outer = document.getElementById('outer');
+            const inner = document.getElementById('inner');
+            const other = document.getElementById('other');
+            const events = [];
+            function raw(e) { events.push('raw@' + e.target.id); }
+            inner.onpointerdown = e => outer.setPointerCapture(e.pointerId);
+            outer.ongotpointercapture = e => {
+                events.push('got');
+                outer.releasePointerCapture(e.pointerId);
+            };
+            outer.onlostpointercapture = () => events.push('lost');
+            outer.onpointermove = e => events.push('move@' + e.target.id);
+            'ready'
+            "#,
+        )
+        .unwrap();
+        vm.eval(&format!("{setup}; 'ready'")).unwrap();
+        vm.publish_layout_for_test().unwrap();
+        for (kind, x, button) in [
+            ("mousedown", 80.0, 0),
+            ("mousemove", 82.0, -1),
+            ("mousemove", 84.0, -1),
+            ("mouseup", 84.0, 0),
+        ] {
+            vm.dispatch_mouse_event_at_point(x, 80.0, kind, button, None, 0.0, 0.0)
+                .unwrap();
+        }
+        assert_eq!(vm.eval("events.join(' ')").unwrap(), expected, "{setup}");
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn pointer_capture_queries_pending_target_before_native_dispatch() {
     let mut vm = new_rendered_test_vm(
         "https://pointer-capture-pending-query.test/",
@@ -151,10 +212,10 @@ fn chorded_button_changes_dispatch_moves_and_retain_pointer_capture() {
         r#"
         const target = document.getElementById("first");
         globalThis.chord = [];
-        for (const type of ["pointerdown","pointermove","pointerup","lostpointercapture"]) {
+        for (const type of ["pointerdown","pointerrawupdate","pointermove","pointerup","lostpointercapture"]) {
             target.addEventListener(type, event => {
                 if (type === "pointerdown") target.setPointerCapture(event.pointerId);
-                chord.push(type + ":" + event.buttons);
+                chord.push(type + ":" + event.button + ":" + event.buttons);
             });
         }
         true
@@ -172,6 +233,82 @@ fn chorded_button_changes_dispatch_moves_and_retain_pointer_capture() {
     }
     assert_eq!(
         vm.eval("chord.join('|')").unwrap(),
-        "pointerdown:1|pointermove:3|pointermove:2|pointerup:0|lostpointercapture:0"
+        concat!(
+            "pointerdown:0:1|pointerrawupdate:2:3|pointermove:2:3|",
+            "pointerrawupdate:0:2|pointermove:0:2|pointerup:2:0|lostpointercapture:2:0"
+        )
+    );
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn unexposed_raw_updates_leave_ordinary_and_chorded_moves_intact() {
+    let mut vm = new_rendered_test_vm(
+        "http://pointer-buttons.test/",
+        r#"<div style="position:fixed;inset:0"></div>"#,
+    );
+    vm.eval(
+        r#"
+        globalThis.moves = [];
+        for (const type of ["pointerrawupdate", "pointermove"]) {
+            document.addEventListener(type, e => moves.push(type + ":" + e.buttons));
+        }
+        'ready'
+        "#,
+    )
+    .unwrap();
+    for (event, button, buttons) in [
+        ("mousemove", -1, 0),
+        ("mousedown", 0, 1),
+        ("mousedown", 1, 5),
+        ("mouseup", 1, 1),
+        ("mouseup", 0, 0),
+    ] {
+        vm.dispatch_mouse_event_at_point(80.0, 80.0, event, button, Some(buttons), 0.0, 0.0)
+            .unwrap();
+    }
+    assert_eq!(
+        vm.eval("moves.join('|')").unwrap(),
+        "pointermove:0|pointermove:5|pointermove:1"
+    );
+}
+
+#[cfg(feature = "devtools")]
+#[test]
+fn touch_raw_update_can_transfer_capture_before_the_regular_move() {
+    let mut vm = new_rendered_test_vm(
+        "https://touch-raw-capture.test/",
+        r#"<div id="start" style="width:150px;height:150px"></div><div id="other"></div>"#,
+    );
+    vm.eval(
+        r#"
+        const other = document.getElementById('other');
+        const log = [];
+        for (const type of ['gotpointercapture', 'lostpointercapture', 'pointerup']) {
+            document.addEventListener(type, e => log.push(type + '@' + e.target.id));
+        }
+        for (const type of ['pointerrawupdate', 'pointermove']) {
+            document.addEventListener(type, e => {
+                log.push(type + '@' + e.target.id);
+                if (type === 'pointerrawupdate') other.setPointerCapture(e.pointerId);
+            });
+        }
+        document.addEventListener('touchmove', e => log.push('touchmove@' + e.changedTouches[0].target.id));
+        'ready'
+        "#,
+    )
+    .unwrap();
+    vm.publish_layout_for_test().unwrap();
+    for (name, x) in [("touchstart", 60.), ("touchmove", 67.), ("touchend", 67.)] {
+        vm.dispatch_touch_event_at_point(x, 60., name, false)
+            .unwrap();
+    }
+    assert_eq!(
+        vm.eval("log.join(' ')").unwrap(),
+        concat!(
+            "gotpointercapture@start pointerrawupdate@start ",
+            "lostpointercapture@start gotpointercapture@other ",
+            "pointermove@other touchmove@start pointerup@other lostpointercapture@other",
+        )
     );
 }
