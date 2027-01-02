@@ -13,7 +13,8 @@ use super::to_backend_color;
 use crate::geometry::{device_transform, finite_nonnegative, finite_or_zero};
 use anyrender::{Filter, GlyphPixelSnap, PaintScene, filters::FilterEffect};
 use moli_layout::{
-    PaintColor, PaintSnapshot, PaintTextDecoration, PaintTextDecorationStyle, PaintTextShadow,
+    PaintColor, PaintFontResource, PaintGlyph, PaintGlyphRun, PaintSnapshot, PaintTextDecoration,
+    PaintTextDecorationStyle, PaintTextShadow,
 };
 use peniko::kurbo::{Affine, BezPath, Cap, Rect, Stroke, Vec2};
 use peniko::{Fill, Mix};
@@ -88,7 +89,7 @@ pub(crate) fn paint_text_shadow(
         1.0,
         transform,
         glyph_transform,
-        shadow.run.glyphs.iter().map(|glyph| anyrender::Glyph {
+        paintable_glyphs(font, &shadow.run).map(|glyph| anyrender::Glyph {
             id: glyph.id,
             x: glyph.x + finite_or_zero(shadow.offset.x),
             y: glyph.y + finite_or_zero(shadow.offset.y),
@@ -100,10 +101,20 @@ pub(crate) fn paint_text_shadow(
     }
 }
 
+fn paintable_glyphs<'a>(
+    font: &PaintFontResource,
+    run: &'a PaintGlyphRun,
+) -> impl Iterator<Item = &'a PaintGlyph> + Clone + use<'a> {
+    let glyph_count = font.glyph_count;
+    run.glyphs
+        .iter()
+        .filter(move |glyph| glyph.id < glyph_count)
+}
+
 pub(super) fn paint_glyph_run(
     scene: &mut impl PaintScene,
     snapshot: &PaintSnapshot,
-    run: &moli_layout::PaintGlyphRun,
+    run: &PaintGlyphRun,
     color: PaintColor,
     scale: f64,
 ) {
@@ -114,7 +125,7 @@ pub(super) fn paint_glyph_run(
     let glyph_embolden = backend_glyph_embolden(run.glyph_embolden);
     let transform = device_transform(run.transform, scale);
     let glyphs = || {
-        run.glyphs.iter().map(|glyph| anyrender::Glyph {
+        paintable_glyphs(font, run).map(|glyph| anyrender::Glyph {
             id: glyph.id,
             x: glyph.x,
             y: glyph.y,

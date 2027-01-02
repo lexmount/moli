@@ -27,7 +27,9 @@ use thiserror::Error;
 use crate::stylo_to_parley::TextBrush;
 
 mod font_source;
+pub(crate) mod glyph_outlines;
 pub use font_source::FontFaceData;
+use glyph_outlines::validate_glyph_outlines;
 
 pub(crate) struct ParleyDocumentServices {
     pub(crate) font_context: FontContext,
@@ -1180,6 +1182,7 @@ impl DocumentLayoutServices {
         {
             if !validated {
                 validate_sfnt_table_bounds(font.sfnt_bytes.as_ref())?;
+                validate_glyph_outlines(font.sfnt_bytes.as_ref())?;
             }
             parley.register_web_font(&registration.slot, &font, &self.web_font_order)?;
             self.web_fonts.insert(registration.slot, font);
@@ -1566,6 +1569,7 @@ fn validate_registered_font(
     sfnt_bytes: Blob<u8>,
 ) -> Result<(), WebFontRegistrationError> {
     validate_sfnt_table_bounds(sfnt_bytes.as_ref())?;
+    validate_glyph_outlines(sfnt_bytes.as_ref())?;
     let mut collection = Collection::new(CollectionOptions {
         shared: false,
         system_fonts: false,

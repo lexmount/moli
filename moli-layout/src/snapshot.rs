@@ -1,6 +1,7 @@
 use parley::FontData;
 
 use crate::PaintCaptureSurface;
+use crate::text::glyph_outlines::glyph_count;
 
 /// Paint-facing compatibility name for the canonical layout viewport.
 pub type PaintViewport = crate::LayoutViewport;
@@ -594,6 +595,8 @@ impl PaintFontId {
 pub struct PaintFontResource {
     /// Immutable font blob and collection index.
     pub font: FontData,
+    /// Glyphs from this id on cannot be painted.
+    pub glyph_count: u32,
 }
 
 /// Dense snapshot-local image identifier.
@@ -1277,7 +1280,10 @@ impl PaintSnapshot {
             return PaintFontId::from_index(index);
         }
         let id = PaintFontId::from_index(self.fonts.len());
-        self.fonts.push(PaintFontResource { font: font.clone() });
+        self.fonts.push(PaintFontResource {
+            font: font.clone(),
+            glyph_count: glyph_count(font),
+        });
         id
     }
 
