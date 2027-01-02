@@ -1,6 +1,28 @@
 use super::*;
 
 #[test]
+fn typed_corner_radius_rejects_time_without_mutating_the_declared_length() {
+    let mut vm = new_parsed_test_vm("https://typed-om.test/", "<!doctype html><body><div></div>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const element = document.querySelector('div');
+  const map = element.attributeStyleMap;
+  const name = 'border-top-left-radius';
+  map.set(name, CSS.px(7));
+  const old = map.get(name);
+  let error = '';
+  try { map.set(name, CSS.s(2)); } catch (e) { error = e.name; }
+  return [error, old, map.get(name), getComputedStyle(element).borderTopLeftRadius].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "TypeError|7px|7px|7px");
+}
+
+#[test]
 fn image_rendering_keywords_survive_typed_om_and_inheritance() {
     let mut vm = new_parsed_test_vm(
         "https://image-rendering.test/",
