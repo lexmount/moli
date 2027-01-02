@@ -1156,6 +1156,113 @@ fn random_item_resolves_only_the_selected_option_and_tracks_its_key() {
 }
 
 #[test]
+fn random_ranges_share_keys_with_items_and_apply_typed_steps() {
+    let mut vm = new_parsed_test_vm(
+        "https://random-keys.test/",
+        r#"<!doctype html><style>
+          @property --length { syntax: "<number> | <length>"; inherits: false; initial-value: 0px }
+          @property --copy { syntax: "<length>"; inherits: false; initial-value: 0px }
+        </style><div id="probe"></div>"#,
+    );
+    let actual = vm
+        .eval(
+            r#"
+(() => {
+  const probe = document.getElementById('probe');
+  const style = probe.style;
+  const computed = getComputedStyle(probe);
+  const read = name => computed.getPropertyValue(name).trim();
+  style.cssText = `
+    --choice: random-item(--draw, 1, 2, 3, 4, 5);
+    --length: random(property-index-scoped, 1px, 10000px, 1px);
+    --copy: random(ua---length-1, 1px, 10000px, 1px);
+    z-index: random(--draw, 1, 5, 1);
+    opacity: random(fixed 0.5, 0, 1, 0.3);
+  `;
+  const draw = computed.zIndex;
+  const results = [/^[1-5]$/.test(draw), draw === read('--choice'), computed.opacity,
+                   parseFloat(read('--length')) >= 1, read('--length') === read('--copy')];
+  style.color = 'blue';
+  results.push(draw === computed.zIndex);
+  style.zIndex = 'random(fixed 0.5, 0, 100, 3)';
+  results.push(computed.zIndex);
+  style.zIndex = 'random(fixed 1, 10, 20, 3)';
+  results.push(computed.zIndex, CSS.supports('opacity', 'random(0, 1, 1px)'));
+  style.zIndex = 'random(element-scoped --x property-index-scoped, 1, 8, 1)';
+  results.push(style.zIndex);
+  return results.join('|');
+})()
+"#,
+        )
+        .expect("random() should share named samples and keep the index of the accepted syntax");
+    assert_eq!(
+        actual,
+        "true|true|0.6|true|true|true|51|19|false|random(--x element-scoped ua-z-index-1, 1, 8, 1)"
+    );
+}
+
+#[test]
+fn typed_attributes_keep_an_independent_random_index() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-random.test/",
+        r#"<!doctype html><style>
+          @property --draw { syntax: "<number> | <length>"; inherits: false; initial-value: 0px }
+          @property --copy { syntax: "<length>"; inherits: false; initial-value: 0px }
+        </style><div id="probe"></div>"#,
+    );
+    let actual = vm
+        .eval(
+            r#"
+(() => {
+  const probe = document.getElementById('probe');
+  const computed = getComputedStyle(probe);
+  const read = name => computed.getPropertyValue(name).trim();
+  probe.setAttribute('data-leaf', 'random(property-index-scoped, 1px, 10000px, 1px)');
+  probe.setAttribute('data-outer', 'attr(data-leaf type(<length>))');
+  probe.style.cssText = `
+    --draw: attr(data-outer type(<number> | <length>));
+    --copy: random(ua-early---draw-1, 1px, 10000px, 1px);
+  `;
+  const results = [parseFloat(read('--draw')) >= 1, read('--draw') === read('--copy')];
+  probe.style.setProperty('--draw',
+      'calc(attr(data-leaf type(<length>)) + attr(data-outer type(<length>)))');
+  probe.style.setProperty('--copy',
+      'calc(random(ua-early---draw-1, 1px, 10000px, 1px) + random(ua-early---draw-2, 1px, 10000px, 1px))');
+  results.push(parseFloat(read('--draw')) >= 2, read('--draw') === read('--copy'));
+  return results.join('|');
+})()
+"#,
+        )
+        .expect("typed attr() should use the property that consumes the attribute");
+    assert_eq!(actual, "true|true|true|true");
+}
+
+#[test]
+fn inline_conditions_share_the_early_random_sequence() {
+    let mut vm = new_parsed_test_vm(
+        "https://condition-random.test/",
+        r#"<!doctype html><div id="probe"></div>"#,
+    );
+    let actual = vm
+        .eval(
+            r#"
+(() => {
+  const probe = document.getElementById('probe');
+  const computed = getComputedStyle(probe);
+  probe.style.setProperty('--test',
+    'if(style(random(property-index-scoped, 1, 10000, 1) = random(ua-early---test-1, 1, 10000, 1)): first; else: wrong;) ' +
+    'if(style(random(property-index-scoped, 1, 10000, 1) = random(ua-early---test-3, 1, 10000, 1)): third; else: wrong;)');
+  probe.style.setProperty('--same',
+    'if(style(random(property-scoped, 0, 1) = random(property-scoped, 0, 1)): same; else: wrong;)');
+  return ['--test', '--same'].map(name => computed.getPropertyValue(name).trim()).join('|');
+})()
+"#,
+        )
+        .expect("the two conditions should consume successive random indices");
+    assert_eq!(actual, "first third|same");
+}
+
+#[test]
 fn random_percentage_bounds_are_resolved_against_the_current_container() {
     let mut vm = new_parsed_test_vm(
         "https://random-percentage.test/",
