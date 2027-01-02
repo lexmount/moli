@@ -1,4 +1,4 @@
-use std::{num::NonZeroUsize, str, time::Duration};
+use std::{num::NonZeroUsize, str, sync::Arc, time::Duration};
 
 use anyhow::{Error, Result};
 use curl::easy::{Easy2, Handler, WriteError};
@@ -234,25 +234,28 @@ pub struct StreamingResponseCollector {
 
 #[derive(Debug, Clone)]
 pub struct StreamingCachePlan {
-    config: FetchConfig,
+    // The transfer owner and the body writer use the same effective
+    // request for this hop. A redirect prepares a new request and takes
+    // its own cache generation before handing off to the curl thread.
+    config: Arc<FetchConfig>,
     generation: u64,
-    request: Request,
+    request: Arc<Request>,
     request_url: Url,
     cookie_header: Option<String>,
 }
 
 impl StreamingCachePlan {
     pub(crate) fn for_request(
-        config: &FetchConfig,
-        request: &Request,
+        config: &Arc<FetchConfig>,
+        request: &Arc<Request>,
         request_url: &Url,
         cookie_header: Option<&str>,
     ) -> Option<Self> {
         let generation = config.http_cache_store()?.write_generation();
         Some(Self {
-            config: config.clone(),
+            config: Arc::clone(config),
             generation,
-            request: request.clone(),
+            request: Arc::clone(request),
             request_url: request_url.clone(),
             cookie_header: cookie_header.map(str::to_owned),
         })
@@ -1351,6 +1354,31 @@ impl Handler for RawStreamingResponseCollector {
 mod tests {
     use super::*;
     use moli_cookie_jar::new_shared_browser_cookie_store;
+
+    #[test]
+    fn streaming_cache_plan_keeps_its_hop_while_sharing_immutable_inputs() {
+        let url = Url::parse("https://example.test/final").unwrap();
+        let request = Arc::new(Request::get("https://example.test/start").unwrap());
+        let mut cfg = FetchConfig::default();
+        assert!(
+            StreamingCachePlan::for_request(&Arc::new(cfg.clone()), &request, &url, None).is_none()
+        );
+        // No writer or file is created by preparing the plan.
+        let store = moli_http_cache::HttpCacheStore::new(
+            std::env::temp_dir().join("moli-streaming-cache-plan"),
+        );
+        cfg.bind_http_cache_store(store);
+        let cfg = Arc::new(cfg);
+        let plan = StreamingCachePlan::for_request(&cfg, &request, &url, Some("test=1")).unwrap();
+        assert_eq!(
+            plan.generation,
+            cfg.http_cache_store().unwrap().write_generation()
+        );
+        assert_eq!(plan.request_url, url);
+        assert_eq!(plan.cookie_header.as_deref(), Some("test=1"));
+        assert!(Arc::ptr_eq(&plan.config, &cfg));
+        assert!(Arc::ptr_eq(&plan.request, &request));
+    }
 
     #[test]
     fn buffered_status_message_tracks_final_response_and_resets_between_requests() {

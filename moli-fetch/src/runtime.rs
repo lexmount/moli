@@ -333,7 +333,7 @@ impl FetchRuntimeOwner {
             }),
         };
         let owner = RuntimeOwner {
-            config: config.clone(),
+            config: Arc::new(config.clone()),
             cookie_store,
             client_hint_preferences,
             request_rx,
@@ -558,7 +558,7 @@ impl FetchRuntimeHandle {
 }
 
 struct RuntimeOwner {
-    config: FetchConfig,
+    config: Arc<FetchConfig>,
     cookie_store: SharedBrowserCookieStore,
     client_hint_preferences: SharedClientHintPreferences,
     request_rx: Receiver<RuntimeCommand>,
@@ -917,9 +917,10 @@ impl RuntimeOwner {
             ))
         });
         easy.reset();
+        let effective_request = Arc::new(prepared_request.request);
         let cache_plan = StreamingCachePlan::for_request(
             &self.config,
-            &prepared_request.request,
+            &effective_request,
             &job.current_url,
             cookie_header.as_deref(),
         );
@@ -932,7 +933,7 @@ impl RuntimeOwner {
             &mut easy,
             &self.config,
             &connection,
-            &prepared_request.request,
+            &effective_request,
             &job.current_url,
             cookie_header.as_deref(),
             job.http_version,
@@ -943,11 +944,11 @@ impl RuntimeOwner {
             Ok(headers) => headers,
             Err(error) => return Err((Box::new(job), Some(easy), error)),
         };
-        easy.get_mut().prepare_upload(&prepared_request.request);
+        easy.get_mut().prepare_upload(&effective_request);
         let request_extra_info = prepare_network_request_info(
             &self.config,
             &mut job.request.redirect_chain,
-            &prepared_request.request,
+            &effective_request,
             outgoing_headers,
             request_cookie_report.as_ref(),
         );
@@ -984,7 +985,7 @@ impl RuntimeOwner {
             request_cookie_report,
             request_extra_info,
             request_cookie_header: cookie_header,
-            effective_request: prepared_request.request,
+            effective_request,
         };
         let curl_job = CurlMultiJob {
             easy,
@@ -1128,9 +1129,10 @@ impl RuntimeOwner {
             ))
         });
         easy.reset();
+        let effective_request = Arc::new(prepared_request.request);
         let cache_plan = StreamingCachePlan::for_request(
             &self.config,
-            &prepared_request.request,
+            &effective_request,
             &job.current_url,
             cookie_header.as_deref(),
         );
@@ -1142,7 +1144,7 @@ impl RuntimeOwner {
             &mut easy,
             &self.config,
             &connection,
-            &prepared_request.request,
+            &effective_request,
             &job.current_url,
             cookie_header.as_deref(),
             job.http_version,
@@ -1155,11 +1157,11 @@ impl RuntimeOwner {
             Ok(headers) => headers,
             Err(error) => return Err((Box::new(job), Some(easy), error)),
         };
-        easy.get_mut().prepare_upload(&prepared_request.request);
+        easy.get_mut().prepare_upload(&effective_request);
         let request_extra_info = prepare_network_request_info(
             &self.config,
             &mut job.request.redirect_chain,
-            &prepared_request.request,
+            &effective_request,
             outgoing_headers,
             request_cookie_report.as_ref(),
         );
@@ -1199,7 +1201,7 @@ impl RuntimeOwner {
             request_extra_info,
             request_cookie_header: cookie_header,
             stale_cached_lookup,
-            effective_request: prepared_request.request,
+            effective_request,
         };
         let curl_job = CurlMultiJob {
             easy,
@@ -2416,7 +2418,7 @@ struct ActiveStreamingTransferContext {
     request_cookie_report: Option<StoredCookieQueryReport>,
     request_extra_info: Option<NetworkRequestExtraInfo>,
     request_cookie_header: Option<String>,
-    effective_request: Request,
+    effective_request: Arc<Request>,
 }
 
 struct ActiveRawStreamingTransferContext {
@@ -2425,7 +2427,7 @@ struct ActiveRawStreamingTransferContext {
     request_extra_info: Option<NetworkRequestExtraInfo>,
     request_cookie_header: Option<String>,
     stale_cached_lookup: Option<CachedStreamingResponseLookup>,
-    effective_request: Request,
+    effective_request: Arc<Request>,
 }
 
 pub(crate) struct FetchTransferHandler {
