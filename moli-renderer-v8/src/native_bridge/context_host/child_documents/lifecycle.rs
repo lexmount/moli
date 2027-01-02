@@ -17,6 +17,7 @@ use crate::{
         PendingWindowMessageEndpoint, document::DETACHED_STATE_SLOT,
         element::scroll_to_url_fragment_or_top,
     },
+    resource_ready::RendererPageTaskReadyMetadata,
     util::{context_host_ptr_from_global_bridge, get_private_object, v8_string, v8str},
 };
 
@@ -37,12 +38,14 @@ impl PageScriptHost {
         &self,
         action: FrameDocumentLifecycleAction,
         realm_id: FrameRealmId,
+        continuation: Option<RendererPageTaskReadyMetadata>,
     ) -> bool {
         self.page_child_frame_task_sender()
             .send_document_lifecycle(
                 crate::page_task_queue::RendererPageChildDocumentLifecycleTarget::new(
                     action, realm_id,
                 ),
+                continuation,
             )
             .is_ok()
     }
@@ -72,6 +75,7 @@ impl PageScriptHost {
                         owner,
                     },
                     realm.realm_id(),
+                    None,
                 );
             }
         } else {
@@ -195,13 +199,22 @@ impl PageScriptHost {
         ) else {
             return false;
         };
-        self.route_child_document_lifecycle_action(action.into(), realm_request.realm_id())
+        self.route_child_document_lifecycle_action(action.into(), realm_request.realm_id(), None)
     }
 
     pub(crate) fn queue_child_document_domcontentloaded_if_ready(
         &mut self,
         child_handle: DomHandle,
         owner: FrameDocumentTaskOwner,
+    ) -> bool {
+        self.queue_child_domcontentloaded(child_handle, owner, None)
+    }
+
+    fn queue_child_domcontentloaded(
+        &mut self,
+        child_handle: DomHandle,
+        owner: FrameDocumentTaskOwner,
+        continuation: Option<RendererPageTaskReadyMetadata>,
     ) -> bool {
         if !self
             .frame_owner_store
@@ -220,7 +233,11 @@ impl PageScriptHost {
         else {
             return false;
         };
-        self.route_child_document_lifecycle_action(action.into(), realm_request.realm_id())
+        self.route_child_document_lifecycle_action(
+            action.into(),
+            realm_request.realm_id(),
+            continuation,
+        )
     }
 
     pub(crate) fn queue_child_document_domcontentloaded_if_ready_for_document_realm(
@@ -288,6 +305,15 @@ impl PageScriptHost {
         child_handle: DomHandle,
         owner: FrameDocumentTaskOwner,
     ) -> bool {
+        self.queue_child_completion_if_ready(child_handle, owner, None)
+    }
+
+    fn queue_child_completion_if_ready(
+        &mut self,
+        child_handle: DomHandle,
+        owner: FrameDocumentTaskOwner,
+        continuation: Option<RendererPageTaskReadyMetadata>,
+    ) -> bool {
         if !self
             .frame_owner_store
             .child_document_task_owner_is_current(child_handle, owner)
@@ -309,10 +335,13 @@ impl PageScriptHost {
             .frame_owner_store
             .current_child_document_load_delivery_is_ready(child_handle, owner)
         {
-            return self.queue_ready_child_host_load_task(FrameDocumentLoadDeliveryTask {
-                child_handle,
-                owner,
-            });
+            return self.queue_ready_child_host_load_task(
+                FrameDocumentLoadDeliveryTask {
+                    child_handle,
+                    owner,
+                },
+                continuation,
+            );
         }
         let Some(realm_request) =
             self.request_child_frame_realm_materialization_for_owner(child_handle, owner)
@@ -325,7 +354,11 @@ impl PageScriptHost {
         else {
             return false;
         };
-        if !self.route_child_document_lifecycle_action(action.into(), realm_request.realm_id()) {
+        if !self.route_child_document_lifecycle_action(
+            action.into(),
+            realm_request.realm_id(),
+            None,
+        ) {
             let _ = self
                 .frame_owner_store
                 .cancel_current_child_document_complete_transition(action);
@@ -570,6 +603,7 @@ impl PageScriptHost {
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,
         action: FrameDocumentLifecycleAction,
+        ready: RendererPageTaskReadyMetadata,
     ) -> FrameDocumentLifecycleTaskEffect {
         if !self.child_document_lifecycle_action_is_current(action) {
             return FrameDocumentLifecycleTaskEffect::NotApplied;
@@ -593,7 +627,10 @@ impl PageScriptHost {
                 if effect != FrameDocumentLifecycleTaskEffect::NotApplied
                     && !self.queue_next_child_parser_deferred_script_if_ready(child_handle, owner)
                 {
-                    self.queue_child_document_domcontentloaded_if_ready(child_handle, owner);
+                    // Without deferred scripts the parser stop is already ready.
+                    // Keep its place across the interactive checkpoint so a fast
+                    // response body task cannot post a reply ahead of completion.
+                    self.queue_child_domcontentloaded(child_handle, owner, Some(ready));
                 }
                 return effect;
             }
@@ -605,7 +642,12 @@ impl PageScriptHost {
             }
         };
         if effect != FrameDocumentLifecycleTaskEffect::NotApplied {
-            self.queue_child_document_complete_lifecycle_if_ready_for_owner(child_handle, owner);
+            // DOMContentLoaded handlers can post messages before completion
+            // is queued. Start a fresh task there, then keep its place across
+            // the complete checkpoint for immediate load delivery.
+            let continuation =
+                matches!(action, FrameDocumentLifecycleAction::Complete(_)).then_some(ready);
+            self.queue_child_completion_if_ready(child_handle, owner, continuation);
         }
         effect
     }

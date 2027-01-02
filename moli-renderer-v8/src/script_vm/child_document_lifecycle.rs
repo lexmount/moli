@@ -70,7 +70,7 @@ impl ScriptVm {
                 host.child_document_lifecycle_action_is_current(action),
                 "authorized child lifecycle action lost its exact pending transition"
             );
-            Ok(host.run_child_document_lifecycle_action(scope, action))
+            Ok(host.run_child_document_lifecycle_action(scope, action, task.ready()))
         })?;
         ensure!(
             effect != FrameDocumentLifecycleTaskEffect::NotApplied,

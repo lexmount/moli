@@ -129,6 +129,7 @@ impl PageScriptHost {
     pub(in crate::native_bridge::context_host) fn queue_ready_child_host_load_task(
         &mut self,
         task: FrameDocumentLoadDeliveryTask,
+        continuation: Option<crate::resource_ready::RendererPageTaskReadyMetadata>,
     ) -> bool {
         if !self.child_host_load_task_owner_is_current(task)
             || !self
@@ -145,7 +146,10 @@ impl PageScriptHost {
         };
         let routed = self
             .page_child_frame_task_sender()
-            .send_host_load(crate::page_task_queue::RendererPageChildHostLoadTarget::new(admission))
+            .send_host_load(
+                crate::page_task_queue::RendererPageChildHostLoadTarget::new(admission),
+                continuation,
+            )
             .is_ok();
         if !routed {
             let _ = self
@@ -467,7 +471,7 @@ impl PageScriptHost {
             .frame_owner_store
             .abort_child_document_load_delivery(action)
         {
-            let _ = self.queue_ready_child_host_load_task(action.task());
+            let _ = self.queue_ready_child_host_load_task(action.task(), None);
         }
     }
 
