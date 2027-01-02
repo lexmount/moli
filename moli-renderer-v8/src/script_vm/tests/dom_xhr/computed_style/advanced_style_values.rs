@@ -35,6 +35,51 @@ fn custom_function_substitutions_use_trimmed_argument_offsets() {
 }
 
 #[test]
+fn typed_custom_functions_use_their_own_random_keys() {
+    let mut vm = new_parsed_test_vm(
+        "https://custom-function-random.test/",
+        r#"<!doctype html><style>
+          @property --actual { syntax: "<number>+"; inherits: false; initial-value: 0 }
+          @property --expected { syntax: "<number>+"; inherits: false; initial-value: 0 }
+          @function --get() returns <number> { result: random(property-index-scoped, 1, 99999, 1); }
+          @function --arg(--rank <number>) { result: var(--rank); }
+          @function --raw() { result: random(property-index-scoped, 1, 99999, 1); }
+          @function --pair() returns <number>+ {
+            result: random(element-scoped, 1, 99999, 1) random(element-scoped, 1, 99999, 1);
+          }
+          #target {
+            --actual: --get() --arg(random(property-index-scoped, 1, 99999, 1)) --raw();
+            --expected: random(ua---get-result-1, 1, 99999, 1)
+                        random(ua---arg---rank-1, 1, 99999, 1)
+                        random(ua---actual-1, 1, 99999, 1);
+          }
+        </style><div id="target"></div>"#,
+    );
+    let actual = vm
+        .eval(
+            r#"
+(() => {
+  const target = document.getElementById('target');
+  const computed = getComputedStyle(target);
+  const read = name => computed.getPropertyValue(name).trim();
+  const values = read('--actual');
+  const results = [values.split(/\s+/).length, values === read('--expected')];
+  target.style.setProperty('--actual', '--pair() --pair() --pair() --pair()');
+  const pairs = read('--actual');
+  const draws = pairs.split(/\s+/);
+  results.push(draws.length, draws.every((draw, i) => draw === draws[i ^ 1]),
+               new Set(draws).size > 1);
+  target.style.color = 'red';
+  results.push(pairs === read('--actual'));
+  return results.join('|');
+})()
+"#,
+        )
+        .expect("typed values should share random keys within their function scope");
+    assert_eq!(actual, "3|true|8|true|true|true");
+}
+
+#[test]
 fn computed_custom_function_arguments_preserve_css_tokens_and_scope() {
     let mut vm = new_parsed_test_vm(
         "https://custom-function-arguments.test/",

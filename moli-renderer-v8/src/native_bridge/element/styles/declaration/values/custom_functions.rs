@@ -49,7 +49,7 @@ impl ComputedStyleRead<'_> {
         };
         // Keep replacements alive until all token boundaries have been joined.
         let mut replacements = Vec::new();
-        for call in &calls {
+        for (index, call) in calls.iter().enumerate() {
             let computed = lookup(0, &call.name).and_then(|_| {
                 runtime.compute_css_function_body(
                     handle,
@@ -57,6 +57,7 @@ impl ComputedStyleRead<'_> {
                     &caller_property,
                     CustomFunctionInvocation {
                         name: &call.name,
+                        index,
                         arguments: call.arguments,
                         scope: 0,
                         lookup: &lookup,
