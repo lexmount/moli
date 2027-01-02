@@ -6,7 +6,7 @@ use moli_core::{
     runtime::{Browser, BrowserConfig},
 };
 use moli_test_support::FixtureServer;
-use url::form_urlencoded;
+use url::{Url, form_urlencoded};
 
 const CHILD: &str = "<!doctype html><style>*{margin:0}body{height:6000px}</style>
     <a id=go href='#c'>go</a>
@@ -301,5 +301,78 @@ async fn same_url_link_replaces_the_entry_and_loads_a_document() -> Result<()> {
         frame_scroll_trace("", actions).await?,
         "replace,false,false,0"
     );
+    Ok(())
+}
+
+/// Chrome 156 adds an entry here. It replaces the entry only for a repeat of the same origin.
+#[tokio::test]
+async fn a_repeated_address_from_another_origin_adds_a_history_entry() -> Result<()> {
+    let server = FixtureServer::spawn().await?;
+    let browser =
+        Browser::new(BrowserConfig::default().with_layout_policy(LayoutPolicy::Realtime))?;
+    let frame = "<!doctype html><p id=c>c</p><script>
+          const report = type => parent.postMessage([type, history.length], '*');
+          navigation.onnavigate = event => report(event.navigationType);
+          addEventListener('load', () => setTimeout(() => report('load')));
+        </script>";
+
+    // In the nested case the page around both frames has the origin of the inner frame.
+    for is_nested in [false, true] {
+        for (action, fragment, second_event) in [
+            ("link.click()", None, "load"),
+            ("link.click()", Some("c"), "push"),
+            ("window.open(link.href, 'dest')", None, "load"),
+            ("window.open(link.href, 'dest')", Some("c"), "push"),
+        ] {
+            let mut frame_url = Url::parse(&server.url(&markup_path(frame)))?;
+            frame_url.set_fragment(fragment);
+            if !is_nested {
+                frame_url.set_host(Some("localhost"))?;
+            }
+
+            let source = frame_url.as_str().replace('&', "&amp;");
+            // The `navigate` event comes before the commit, so the length is read later.
+            let markup = format!(
+                "<!doctype html><iframe name=dest src=\"{source}\"></iframe>
+                 <a id=link target=dest href=\"{source}\">link</a>
+                 <script>
+                   const events = [];
+                   const report = () => top.postMessage(
+                     [events[1][0], history.length - events[0][1]].join(), '*');
+                   onmessage = event => {{
+                     if (typeof event.data === 'string') return window.result = event.data;
+                     events.push(event.data);
+                     if (events.length === 1) {action};
+                     if (events.length === 2) setTimeout(report, 100);
+                   }};
+                 </script>"
+            );
+            let mut page_url = server.url(&markup_path(&markup));
+            if is_nested {
+                let mut middle_url = Url::parse(&page_url)?;
+                middle_url.set_host(Some("localhost"))?;
+                let middle = middle_url.as_str().replace('&', "&amp;");
+                page_url = server.url(&markup_path(&format!(
+                    "<!doctype html><script>onmessage = event => window.result = event.data</script>
+                     <iframe src=\"{middle}\"></iframe>"
+                )));
+            }
+
+            let mut page = browser.fetch(&page_url).await?;
+            browser
+                .wait_for_script_truthy(&mut page, "window.result", Duration::from_secs(5))
+                .await?;
+            let result = page
+                .evaluate_runtime_expression_async("window.result")
+                .await?;
+            assert_eq!(
+                result["value"],
+                format!("{second_event},1"),
+                "nested={is_nested} {action} {fragment:?}"
+            );
+        }
+    }
+
+    server.shutdown().await;
     Ok(())
 }
