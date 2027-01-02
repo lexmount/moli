@@ -3,6 +3,8 @@ use super::*;
 #[derive(Default)]
 pub(super) struct PointerState {
     buttons_active: bool,
+    #[cfg(feature = "devtools")]
+    last_screen_position: Option<(f64, f64)>,
     active_document: Option<WindowDocumentTaskTarget>,
     pending: Option<PointerCaptureTarget>,
     #[cfg(feature = "devtools")]
@@ -106,6 +108,16 @@ impl PageScriptHost {
 
 #[cfg(feature = "devtools")]
 impl PageScriptHost {
+    pub(crate) fn update_pointer_screen_position(
+        &mut self,
+        pointer_id: i32,
+        screen: (f64, f64),
+    ) -> (f64, f64) {
+        let state = self.pointers.entry(pointer_id).or_default();
+        let previous = state.last_screen_position.replace(screen).unwrap_or(screen);
+        (screen.0 - previous.0, screen.1 - previous.1)
+    }
+
     pub(crate) fn set_pointer_buttons_active(&mut self, pointer_id: i32, active: bool) {
         self.pointers.entry(pointer_id).or_default().buttons_active = active;
     }
