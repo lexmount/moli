@@ -317,8 +317,6 @@ async def one_run(args):
         "--realtime",
         "--http-no-proxy",
         "*" if network_mode == "direct" else "127.0.0.1,localhost",
-        "--timeout",
-        "150",
         "--log-level",
         "info",
     ]
