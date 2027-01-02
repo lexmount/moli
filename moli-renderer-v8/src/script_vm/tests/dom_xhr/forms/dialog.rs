@@ -1226,3 +1226,32 @@ fn dialog_close_methods_have_no_required_arguments_and_accept_an_optional_return
         r#"[[0,"initial","initial","null","","result"],[0,"initial","initial","null","","result"]]"#
     );
 }
+
+#[test]
+fn dialog_request_close_preserves_state_until_cancel_is_accepted() {
+    let mut vm = new_parsed_test_vm(
+        "https://dialog.test/",
+        "<!doctype html><body><dialog></dialog>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const dialog = document.querySelector('dialog');
+  dialog.returnValue = 'saved';
+  const open = [];
+  dialog.addEventListener('cancel', event => {
+    open.push(dialog.open);
+    if (open.length === 1) event.preventDefault();
+  });
+  dialog.showModal();
+  dialog.requestClose('ignored');
+  const log = [dialog.open, dialog.returnValue];
+  dialog.requestClose('final');
+  return log.concat(dialog.open, dialog.returnValue, [open]).join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true|saved|false|final|true,true");
+}
