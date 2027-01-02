@@ -3,6 +3,7 @@
 use crate::abort_signal_route::{ResolvedAbortSignal, event_listener_signal_from_options_value};
 use crate::dom::native::DomStringValue;
 use crate::webidl;
+use std::borrow::Cow;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct EventType(DomStringValue);
@@ -18,37 +19,35 @@ impl EventType {
         value.write_v2(scope, 0, &mut units, v8::WriteFlags::empty());
         Self(DomStringValue::from_utf16(&units))
     }
-}
 
-impl<'s> webidl::WebIdlConverter<'s> for EventType {
-    type Options = webidl::StringOptions;
-
-    fn convert(
-        scope: &mut v8::PinScope<'s, '_>,
-        value: v8::Local<'s, v8::Value>,
-        context: webidl::Context,
-        options: &Self::Options,
-    ) -> Result<Self, webidl::WebIdlError> {
-        let text = v8::Local::<v8::String>::convert(scope, value, context, options)?;
-        Ok(Self::from_v8(scope, text))
-    }
-}
-
-impl EventType {
     pub(crate) fn as_str_lossy(&self) -> &str {
         self.0.as_str_lossy()
     }
 }
 
+type LabelBuffer = [std::mem::MaybeUninit<u8>; 64];
+
 /// Native events have scalar names. Script can supply any DOMString.
 pub(crate) trait EventTypeKey {
-    fn label(&self) -> &str;
+    fn label<'a>(&'a self, scope: &mut v8::Isolate, buffer: &'a mut LabelBuffer) -> Cow<'a, str>;
     fn to_v8<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::String>>;
 }
 
+// Object-local registrations already have the exact DOMString. Borrow a
+// UTF-8 label only for native notifications, never as the registry key.
+impl EventTypeKey for v8::Local<'_, v8::String> {
+    fn label<'a>(&'a self, scope: &mut v8::Isolate, buffer: &'a mut LabelBuffer) -> Cow<'a, str> {
+        self.to_rust_cow_lossy(scope, buffer)
+    }
+
+    fn to_v8<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::String>> {
+        Some(v8::Local::new(scope, *self))
+    }
+}
+
 impl EventTypeKey for str {
-    fn label(&self) -> &str {
-        self
+    fn label<'a>(&'a self, _: &mut v8::Isolate, _: &'a mut LabelBuffer) -> Cow<'a, str> {
+        Cow::Borrowed(self)
     }
     fn to_v8<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::String>> {
         v8::String::new(scope, self)
@@ -56,8 +55,8 @@ impl EventTypeKey for str {
 }
 
 impl EventTypeKey for EventType {
-    fn label(&self) -> &str {
-        self.as_str_lossy()
+    fn label<'a>(&'a self, _: &mut v8::Isolate, _: &'a mut LabelBuffer) -> Cow<'a, str> {
+        Cow::Borrowed(self.as_str_lossy())
     }
     fn to_v8<'s>(&self, scope: &v8::PinScope<'s, '_>) -> Option<v8::Local<'s, v8::String>> {
         if let Some(name) = self.0.as_str() {
@@ -91,9 +90,9 @@ pub(crate) fn parse_listener_args<'s, T: webidl::WebIdlArguments<'s>>(
 #[webidl(prefix = "EventTarget.addEventListener")]
 pub(crate) struct AddEventListenerArgs<'s> {
     #[webidl(required, name = "type", converter = "raw")]
-    pub(crate) event_type: EventType,
-    #[webidl(required, converter = "raw", nullable)]
-    pub(crate) listener: Option<webidl::LocalWebIdlCallbackInterface<'s>>,
+    pub(crate) event_type: v8::Local<'s, v8::String>,
+    #[webidl(required, with = webidl::add_event_listener_callback)]
+    pub(crate) listener: Option<webidl::CallbackInterfaceArgument<'s>>,
     #[webidl(with = add_event_listener_options)]
     pub(crate) options: AddEventListenerOptions<'s>,
 }
@@ -102,13 +101,14 @@ pub(crate) struct AddEventListenerArgs<'s> {
 #[webidl(prefix = "EventTarget.removeEventListener")]
 pub(crate) struct RemoveEventListenerArgs<'s> {
     #[webidl(required, name = "type", converter = "raw")]
-    pub(crate) event_type: EventType,
-    #[webidl(required, converter = "raw", nullable)]
-    pub(crate) listener: Option<webidl::LocalWebIdlCallbackInterface<'s>>,
+    pub(crate) event_type: v8::Local<'s, v8::String>,
+    #[webidl(required, with = webidl::remove_event_listener_callback)]
+    pub(crate) listener: Option<v8::Local<'s, v8::Object>>,
     #[webidl(with = webidl::event_listener_options)]
     pub(crate) options: webidl::EventListenerOptions,
 }
 
+#[derive(Default)]
 pub(crate) struct AddEventListenerOptions<'s> {
     pub(crate) options: webidl::EventListenerOptions,
     pub(crate) signal: Option<ResolvedAbortSignal<'s>>,
@@ -119,6 +119,9 @@ fn add_event_listener_options<'s>(
     args: &v8::FunctionCallbackArguments<'s>,
     index: i32,
 ) -> Result<AddEventListenerOptions<'s>, webidl::WebIdlError> {
+    if args.length() <= index {
+        return Ok(AddEventListenerOptions::default());
+    }
     // Inherited members come first, followed by this dictionary's members in
     // lexical order. Finish conversion even when the callback is null.
     let value = args.get(index);

@@ -78,6 +78,7 @@ mod snapshot;
 mod traits;
 mod types;
 
+pub use convert::CallbackInterfaceArgument;
 pub use convert::{
     argument, argument_with_options, convert, convert_optional_sequence, convert_with_options,
     legacy_bool_member_or, legacy_number_member_or, legacy_optional_member,
@@ -88,6 +89,7 @@ pub use convert::{
     parse_dictionary_object, required_argument, string_arg, timer_milliseconds_arg, try_parse_args,
 };
 pub use error::{Context, WebIdlError, WebIdlErrorKind};
+pub use helpers::{add_event_listener_callback, remove_event_listener_callback};
 pub use helpers::{
     add_event_listener_options_value, dictionary_arg, dictionary_value, event_listener_options,
     event_listener_options_value, is_nullish, optional_number_property, optional_object_arg,

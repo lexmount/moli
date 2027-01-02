@@ -190,7 +190,9 @@ fn invoke_simple_event_listeners<'s>(
     let event = state.event;
     let mut dispatched = false;
     let mut did_listeners_throw = false;
-    let error_arguments = if event_type.label() == "error"
+    let mut buffer = [std::mem::MaybeUninit::uninit(); 64];
+    let label = event_type.label(scope, &mut buffer);
+    let error_arguments = if label == "error"
         && moli_webapi_declare::WebApiInstance::resolve_any(
             scope,
             target,
@@ -244,8 +246,8 @@ fn invoke_simple_event_listeners<'s>(
         let callback_arguments = [callback_event.into()];
         let outcome = invoke_simple_event_listener_collecting_errors(
             scope,
-            event_type.label(),
-            &format!("simple event target {} listener", event_type.label()),
+            &label,
+            &format!("simple event target {label} listener"),
             &listener,
             callback_target.into(),
             if listener.handler_slot.is_some() {

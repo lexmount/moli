@@ -1,3 +1,4 @@
+use crate::LocalWebIdlCallbackInterface;
 use crate::helpers::convert_js_result;
 use crate::{
     Boolean, BufferSource, ByteString, ClampedUnsignedShort, Context, Dictionary, DomString,
@@ -685,7 +686,53 @@ impl<'s> WebIdlConverter<'s> for moli_webidl_callback::WebIdlCallbackFunction {
     }
 }
 
-impl<'s> WebIdlConverter<'s> for moli_webidl_callback::LocalWebIdlCallbackInterface<'s> {
+/// An unrooted callback argument. Resolve it before any further JavaScript
+/// can run if the callback may be invoked later.
+#[derive(Clone, Copy)]
+pub enum CallbackInterfaceArgument<'s> {
+    Identity(v8::Local<'s, v8::Object>),
+    Captured(LocalWebIdlCallbackInterface<'s>),
+}
+
+impl<'s> CallbackInterfaceArgument<'s> {
+    pub fn callback(self) -> v8::Local<'s, v8::Object> {
+        match self {
+            Self::Identity(object) => object,
+            Self::Captured(local) => local.callback(),
+        }
+    }
+
+    #[inline]
+    pub fn resolve(self, scope: &mut v8::PinScope<'s, '_>) -> LocalWebIdlCallbackInterface<'s> {
+        match self {
+            Self::Captured(local) => local,
+            Self::Identity(callback) => Self::capture(scope, callback),
+        }
+    }
+
+    // Keep the realm lookups out of the argument parser and the duplicate path.
+    #[inline(never)]
+    fn capture(
+        scope: &mut v8::PinScope<'s, '_>,
+        callback: v8::Local<'s, v8::Object>,
+    ) -> LocalWebIdlCallbackInterface<'s> {
+        let current = scope.get_current_context();
+        let relevant = callback.get_creation_context(scope).unwrap_or(current);
+        let incumbent = scope.get_incumbent_context().unwrap_or(current);
+        LocalWebIdlCallbackInterface::new(callback, relevant, incumbent)
+    }
+}
+
+#[inline]
+pub(crate) fn callback_interface_object<'s>(
+    value: v8::Local<'s, v8::Value>,
+    context: Context,
+) -> Result<v8::Local<'s, v8::Object>, WebIdlError> {
+    v8::Local::<v8::Object>::try_from(value)
+        .map_err(|_| WebIdlError::cannot_convert(context, "callback interface"))
+}
+
+impl<'s> WebIdlConverter<'s> for LocalWebIdlCallbackInterface<'s> {
     type Options = ();
 
     fn convert(
@@ -694,23 +741,8 @@ impl<'s> WebIdlConverter<'s> for moli_webidl_callback::LocalWebIdlCallbackInterf
         context: Context,
         _options: &Self::Options,
     ) -> Result<Self, WebIdlError> {
-        let callback = v8::Local::<v8::Object>::try_from(value).map_err(|_| {
-            WebIdlError::new(
-                context,
-                WebIdlErrorKind::CannotConvert("callback interface"),
-            )
-        })?;
-        let current_context = scope.get_current_context();
-        let relevant_context = callback
-            .get_creation_context(scope)
-            .unwrap_or(current_context);
-        let incumbent_context = scope.get_incumbent_context().unwrap_or(current_context);
-
-        Ok(moli_webidl_callback::LocalWebIdlCallbackInterface::new(
-            callback,
-            relevant_context,
-            incumbent_context,
-        ))
+        let callback = callback_interface_object(value, context)?;
+        Ok(CallbackInterfaceArgument::capture(scope, callback))
     }
 }
 
@@ -723,10 +755,7 @@ impl<'s> WebIdlConverter<'s> for moli_webidl_callback::WebIdlCallbackInterface {
         context: Context,
         options: &Self::Options,
     ) -> Result<Self, WebIdlError> {
-        let local = moli_webidl_callback::LocalWebIdlCallbackInterface::convert(
-            scope, value, context, options,
-        )?;
-        Ok(local.root(scope))
+        Ok(LocalWebIdlCallbackInterface::convert(scope, value, context, options)?.root(scope))
     }
 }
 

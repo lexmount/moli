@@ -41,6 +41,18 @@ pub(crate) struct ResolvedEventTarget<'s> {
     pub(super) dispatch_target: v8::Local<'s, v8::Object>,
 }
 
+// The only writers are bind_shared_target and bind_dispatch_target below.
+// Before the first write to a given slot in this isolate, there cannot be
+// an override. A miss on one receiver must never cache its ownership.
+#[inline]
+fn target_override<'s, K: CachedPrivateSlot>(
+    scope: &mut v8::PinScope<'s, '_>,
+    receiver: v8::Local<'s, v8::Object>,
+) -> Option<v8::Local<'s, v8::Object>> {
+    let key = K::cached_key(scope)?;
+    v8::Local::<v8::Object>::try_from(receiver.get_private(scope, key)?).ok()
+}
+
 pub(crate) fn resolve_event_target<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     receiver: v8::Local<'s, v8::Object>,
@@ -49,9 +61,9 @@ pub(crate) fn resolve_event_target<'s>(
         return None;
     }
     Some(ResolvedEventTarget {
-        listener_owner: ListenerOwner::get_object(scope, receiver).unwrap_or(receiver),
+        listener_owner: target_override::<ListenerOwner>(scope, receiver).unwrap_or(receiver),
         handler_owner: receiver,
-        dispatch_target: DispatchTarget::get_object(scope, receiver).unwrap_or(receiver),
+        dispatch_target: target_override::<DispatchTarget>(scope, receiver).unwrap_or(receiver),
     })
 }
 
@@ -74,7 +86,7 @@ fn shared_owner<'s>(
     if receiver.is_proxy() {
         return None;
     }
-    ListenerOwner::get_object(scope, receiver)
+    target_override::<ListenerOwner>(scope, receiver)
 }
 
 pub(super) fn is_shared_target<'s>(
