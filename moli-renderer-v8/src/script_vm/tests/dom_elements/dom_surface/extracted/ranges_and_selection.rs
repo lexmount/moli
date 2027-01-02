@@ -1179,6 +1179,39 @@ fn exec_command_select_all_ignores_focus_in_other_documents() {
 }
 
 #[test]
+fn selection_modify_leaves_a_caret_outside_the_focused_editor_alone() {
+    let mut vm = new_parsed_test_vm(
+        "https://selection-modify-focus.test/",
+        "<!doctype html><p><span>abc</span>def</p><div contenteditable>editor</div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const editor = document.querySelector("div");
+  const text = document.querySelector("span").firstChild;
+  const s = getSelection();
+  editor.focus();
+  s.collapse(text, 3);
+  const range = s.getRangeAt(0);
+  for (const [action, direction] of [["extend", "right"], ["move", "backward"]]) {
+    s.modify(action, direction, "character");
+    if (document.activeElement !== editor || s.getRangeAt(0) !== range ||
+        !s.isCollapsed || s.focusNode !== text || s.focusOffset !== 3) {
+      throw new Error(action + " changed the selection outside the focused editor");
+    }
+  }
+  editor.blur();
+  s.modify("move", "backward", "character");
+  return s.focusNode === text && s.focusOffset === 2;
+})()
+"#,
+        )
+        .expect("outside movement should resume when the editor loses focus");
+    assert_eq!(result, "true");
+}
+
+#[test]
 fn selection_modify_moves_by_paragraph_across_inline_and_editing_boundaries() {
     let mut vm = new_parsed_test_vm(
         "https://selection-modify-paragraph.test/",

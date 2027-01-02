@@ -22,6 +22,16 @@ pub(super) fn selection_modify_target<'s>(
     let handle = callback_value_dom_handle(scope, node.into())?;
     let runtime = unsafe { &*host_ptr };
     let editing_host = contenteditable_editing_host(runtime, handle);
+    // collapse() can move the caret outside an editor without blurring it.
+    // Don't fall back to document-wide navigation while that editor has focus.
+    if editing_host.is_none()
+        && let Some(document) = runtime.dom_host().owner_document_handle(handle)
+        && let Some(active) = runtime.document_focused_area(document)
+        && contenteditable_editing_host(runtime, active) == Some(active)
+        && !runtime.dom_host().dom().contains(active, handle)
+    {
+        return None;
+    }
     // Paragraph movement uses hard breaks in either a document or an
     // editing host. Editors also use these stops for line navigation.
     let step = match granularity {
