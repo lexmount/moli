@@ -196,6 +196,9 @@ pub fn event_listener_options<'s>(
     args: &v8::FunctionCallbackArguments<'s>,
     index: i32,
 ) -> Result<EventListenerOptions, WebIdlError> {
+    if args.length() <= index {
+        return Ok(EventListenerOptions::default());
+    }
     event_listener_options_value(scope, args.get(index))
 }
 

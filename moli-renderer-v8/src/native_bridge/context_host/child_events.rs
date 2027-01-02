@@ -14,15 +14,10 @@ impl PageScriptHost {
         &self,
         child_handle: DomHandle,
     ) -> Option<ChildWindowEventTarget> {
-        let owner = self.frame_owner_current_child_snapshot(child_handle)?;
-        Some(ChildWindowEventTarget::new(
-            child_handle,
-            FrameDocumentTaskOwner::new(
-                owner.scheduler_lane_id,
-                owner.local_window_id,
-                owner.document_id,
-            ),
-        ))
+        let owner = self
+            .frame_owner_store
+            .current_child_document_task_owner(child_handle)?;
+        Some(ChildWindowEventTarget::new(child_handle, owner))
     }
 
     pub(crate) fn child_window_event_target_is_current(

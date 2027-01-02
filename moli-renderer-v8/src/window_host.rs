@@ -164,7 +164,7 @@ pub(super) fn event_target_add_event_listener_callback<'s>(
     let Some(listener) = call.listener else {
         return;
     };
-    let Some((host_ptr, node)) = receiver.resolve(scope) else {
+    let Some((host_ptr, kind)) = receiver.resolve(scope) else {
         return;
     };
     let host = unsafe { &mut *host_ptr };
@@ -177,7 +177,7 @@ pub(super) fn event_target_add_event_listener_callback<'s>(
     {
         return;
     }
-    let child_window_target = event_child_window_handle(scope, owner, node.is_some());
+    let child_window_target = event_child_window_handle(scope, owner, kind);
     let target = if let Some(handle) = child_window_target {
         let Some(target) = host.current_child_window_event_target(handle) else {
             // Detachment clears the Window's listeners and execution context,
@@ -186,7 +186,7 @@ pub(super) fn event_target_add_event_listener_callback<'s>(
         };
         Some(EventTargetHandle::ChildWindow(target))
     } else {
-        event_target_handle_from_receiver(scope, owner, host_ptr, host, node)
+        event_target_handle_from_receiver(scope, owner, host_ptr, host, kind)
     };
     let Some(target) = target else {
         throw_type_error(scope, "Illegal invocation");
@@ -291,19 +291,19 @@ pub(super) fn event_target_remove_event_listener_callback<'s>(
     let Some(listener) = call.listener else {
         return;
     };
-    let Some((host_ptr, node)) = receiver.resolve(scope) else {
+    let Some((host_ptr, kind)) = receiver.resolve(scope) else {
         return;
     };
     let host = unsafe { &mut *host_ptr };
     let capture = call.options.capture;
-    let target = if let Some(handle) = event_child_window_handle(scope, owner, node.is_some()) {
+    let target = if let Some(handle) = event_child_window_handle(scope, owner, kind) {
         let Some(target) = host.current_child_window_event_target(handle) else {
             // The listeners were already removed when this Window detached.
             return;
         };
         Some(EventTargetHandle::ChildWindow(target))
     } else {
-        event_target_handle_from_receiver(scope, owner, host_ptr, host, node)
+        event_target_handle_from_receiver(scope, owner, host_ptr, host, kind)
     };
     let Some(target) = target else {
         if crate::context_bootstrap::is_window_receiver(scope, args.this()) {
@@ -345,15 +345,14 @@ pub(super) fn event_target_dispatch_event_callback<'s>(
     else {
         return;
     };
-    let Some((host_ptr, node)) = receiver.resolve(scope) else {
+    let Some((host_ptr, kind)) = receiver.resolve(scope) else {
         rv.set_bool(false);
         return;
     };
     let host = unsafe { &mut *host_ptr };
-    let child_window_target =
-        event_child_window_handle(scope, identity.listener_owner, node.is_some());
+    let child_window_target = event_child_window_handle(scope, identity.listener_owner, kind);
     let target = if child_window_target.is_none() {
-        event_target_handle_from_receiver(scope, identity.listener_owner, host_ptr, host, node)
+        event_target_handle_from_receiver(scope, identity.listener_owner, host_ptr, host, kind)
     } else {
         None
     };
@@ -1992,6 +1991,15 @@ struct PageEventReceiver<'s> {
     shared: bool,
 }
 
+// Resolve after argument conversion. Do not retain the result across
+// author callbacks, which can adopt nodes or detach a frame.
+#[derive(Clone, Copy)]
+enum PageListenerOwner {
+    Node(DomHandle),
+    CurrentWindow,
+    Other,
+}
+
 impl<'s> PageEventReceiver<'s> {
     // Borrowed methods run in the callee's realm. Authorize a foreign
     // global before converting any listener arguments.
@@ -2019,23 +2027,26 @@ impl<'s> PageEventReceiver<'s> {
     fn resolve(
         &self,
         scope: &mut v8::PinScope<'s, '_>,
-    ) -> Option<(*mut PageScriptHost, Option<DomHandle>)> {
+    ) -> Option<(*mut PageScriptHost, PageListenerOwner)> {
         if let Some(context) = self.foreign_window {
             return crate::util::context_host_ptr_from_context_slot(context)
-                .map(|host| (host, None));
+                .map(|host| (host, PageListenerOwner::Other));
         }
-        // A shared listener owner did not pass the member's receiver check.
-        // The live delegate takes precedence over cached detached indices.
-        if !self
-            .owner
-            .strict_equals(scope.get_current_context().global(scope).into())
-            && (!self.shared || web_api_interfaces::Node::is_instance(scope, self.owner))
-            && let Ok((host, handle)) =
-                node_runtime_and_handle_from_object_or_detached(scope, self.owner)
-        {
-            return Some((host, Some(handle)));
-        }
-        context_host_ptr_from_global_bridge(scope).map(|host| (host, None))
+        let context = scope.get_current_context();
+        let owner = if self.owner.strict_equals(context.global(scope).into()) {
+            PageListenerOwner::CurrentWindow
+        } else {
+            // Only the method receiver passed the signature. Check a shared
+            // owner separately and prefer the live delegate after adoption.
+            if (!self.shared || web_api_interfaces::Node::is_instance(scope, self.owner))
+                && let Ok((host, handle)) =
+                    node_runtime_and_handle_from_object_or_detached(scope, self.owner)
+            {
+                return Some((host, PageListenerOwner::Node(handle)));
+            }
+            PageListenerOwner::Other
+        };
+        crate::util::context_host_ptr_from_current_context(context).map(|host| (host, owner))
     }
 }
 
@@ -2044,24 +2055,26 @@ fn event_target_handle_from_receiver<'s>(
     this: v8::Local<'s, v8::Object>,
     host_ptr: *mut PageScriptHost,
     host: &PageScriptHost,
-    node: Option<DomHandle>,
+    owner: PageListenerOwner,
 ) -> Option<EventTargetHandle> {
-    if let Some(handle) = node {
-        host.dom_host().node(handle)?;
-        return Some(EventTargetHandle::Node(handle));
+    match owner {
+        PageListenerOwner::Node(handle) => {
+            host.dom_host().node(handle)?;
+            Some(EventTargetHandle::Node(handle))
+        }
+        PageListenerOwner::CurrentWindow => Some(EventTargetHandle::Window),
+        PageListenerOwner::Other => (context_host_ptr_from_window_object(scope, this)
+            == Some(host_ptr))
+        .then_some(EventTargetHandle::Window),
     }
-    let global = scope.get_current_context().global(scope);
-    (this.strict_equals(global.into())
-        || context_host_ptr_from_window_object(scope, this) == Some(host_ptr))
-    .then_some(EventTargetHandle::Window)
 }
 
 fn event_child_window_handle<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     owner: v8::Local<'s, v8::Object>,
-    is_node: bool,
+    kind: PageListenerOwner,
 ) -> Option<crate::document_runtime::DomHandle> {
-    if is_node {
+    if matches!(kind, PageListenerOwner::Node(_)) {
         return None;
     }
     // Only a child wrapper can have this private handle. Check its Window
