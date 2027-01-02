@@ -101,6 +101,14 @@ impl TouchTapRelease {
         {
             return None;
         }
+        // A listener may have detached the contact or moved it to another
+        // subtree. Only use its former parent if pointerup reached that parent.
+        if tap.removed_from == Some(self.target) {
+            return Some(self.target);
+        }
+        if !dom.is_connected(tap.target) {
+            return None;
+        }
         // Use the pointer targets and the tree at click time. Compatibility
         // mousedown and mouseup are hit-tested separately and may be suppressed.
         if self.captured {
@@ -118,8 +126,8 @@ pub(super) fn dispatch_touch_tap_activation(
     release: TouchTapRelease,
     completed_tap: &mut Option<TouchTapState>,
 ) -> Result<RendererInputDispatchOutcome> {
-    // The original touch target is required for activation. For compatibility
-    // mouse events, pointerup may have reached another live element.
+    // Compatibility mouse events can still reach a live release target
+    // even when the original touch target no longer qualifies for a click.
     let can_send_mouse = |host: &PageScriptHost| {
         let dom = host.dom_host();
         touch_tap_document_is_live(host, tap)
@@ -244,7 +252,7 @@ pub(super) fn dispatch_touch_tap_activation(
         pressed = hit;
     }
     let host = unsafe { &*runtime_ptr };
-    if !touch_tap_is_live(host, tap)
+    if !touch_tap_document_is_live(host, tap)
         || !host.dom_host().is_connected(pressed)
         || host.dom_host().owner_document_handle(pressed) != Some(tap.document)
         || host.dom_host().owner_document_handle(hit) != Some(tap.document)

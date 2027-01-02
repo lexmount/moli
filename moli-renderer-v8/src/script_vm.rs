@@ -1090,6 +1090,8 @@ pub(super) enum TouchTapState {
 #[cfg(feature = "devtools")]
 #[derive(Clone, Copy)]
 pub(super) struct PendingTouchTap {
+    /// Surviving parent when pointerdown or touchstart removed the contact target.
+    pub removed_from: Option<DomHandle>,
     pub click_count: i32,
     pub id: i32,
     pub target: DomHandle,

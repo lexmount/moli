@@ -2682,6 +2682,7 @@ impl ScriptVm {
                 .owner_document_handle(*target)
         {
             tap = Some(PendingTouchTap {
+                removed_from: None,
                 click_count: touch_tap::next_click_count(
                     previous, *target, document, point.x, point.y,
                 ),
@@ -2917,7 +2918,19 @@ impl ScriptVm {
                 self.active_touch_points.contains_key(&candidate.id)
                     && touch_tap_document_is_live(&self._context_host.borrow(), *candidate)
             })
-            .map(TouchTapState::Pending)
+            .map(|mut candidate| {
+                // A move can replace the pointer boundary. Preserve the press
+                // parent without changing the contact used for Touch.target.
+                if event_name == "touchstart"
+                    && let BoundaryOrigin::RemovedChildOf(parent) = self
+                        ._context_host
+                        .borrow()
+                        .pointer_origin(touch_pointer_id(candidate.id))
+                {
+                    candidate.removed_from = Some(parent);
+                }
+                TouchTapState::Pending(candidate)
+            })
             .or(completed_tap);
         self.finish_input_event_dispatch_turn(result)
     }
