@@ -1409,3 +1409,29 @@ fn document_import_node_clones_dom_parser_svg_snapshot() {
         "http://www.w3.org/2000/svg|symbol|icon|path|M0 0h1v1"
     );
 }
+
+#[test]
+fn text_setters_keep_markup_literal_after_value_conversion() {
+    let mut vm = new_parsed_test_vm(
+        "https://dom.test/",
+        "<!doctype html><body><div><span><i>old</i></span></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const holder = document.querySelector('div');
+  const span = holder.firstChild;
+  let conversions = 0;
+  const value = {toString() { return '<b>' + ++conversions + '</b>'; }};
+  span.innerText = value;
+  const result = [span.childNodes.length, span.firstChild.nodeType, span.textContent];
+  span.outerText = value;
+  return [holder.childNodes.length, result[0], result[1], result[2],
+          holder.firstChild.data, conversions].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "1|1|3|<b>1</b>|<b>2</b>|2");
+}
