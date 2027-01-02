@@ -1968,3 +1968,29 @@ fn until_found_round_trips_through_hidden_idl_and_removal() {
         .unwrap();
     assert_eq!(result, "until-found|until-found|true|false|false");
 }
+
+#[test]
+fn window_named_collection_remains_live_across_name_and_id_changes() {
+    let mut vm = new_parsed_test_vm(
+        "https://window.test/",
+        r#"<!doctype html><body><img id="dual"><form name="dual"></form>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const first = document.querySelector('img');
+  const second = document.querySelector('form');
+  const pair = window.dual;
+  const log = [pair instanceof HTMLCollection, pair.length, pair[0] === first];
+  second.removeAttribute('name');
+  log.push(pair.length, window.dual === first);
+  first.removeAttribute('id');
+  log.push('dual' in window);
+  return log.join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true|2|true|1|true|false");
+}
