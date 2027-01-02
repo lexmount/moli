@@ -39,6 +39,7 @@ mod tests {
                 &common,
                 std::ptr::NonNull::<crate::native_bridge::PageScriptHost>::dangling().as_ptr(),
                 &lifecycle,
+                Rc::default(),
             );
             let scope = &mut v8::ContextScope::new(scope, context);
             let object = v8::Object::new(scope);

@@ -566,12 +566,15 @@ pub(super) fn install_context_host_pointer_slot(
         host_lifecycle.get() == ContextHostLifecycle::Active,
         "a retired PageScriptHost must not be installed into a V8 context"
     );
-    let common = Rc::clone(&unsafe { &*host_ptr.as_ptr() }.common);
+    let host = unsafe { host_ptr.as_ref() };
+    let common = Rc::clone(&host.common);
+    let page_stop = Rc::clone(&host.page_stop);
     crate::common_runtime::CommonRuntimeBinding::install_window(
         context,
         &common,
         host_ptr.as_ptr(),
         &host_lifecycle,
+        page_stop,
     );
     if let Some(existing) = context.get_slot::<ContextHostPointerSlot>() {
         assert!(

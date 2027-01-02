@@ -2190,6 +2190,9 @@ impl ScriptVmPageRealmBootstrap {
             );
         }
         let dom_debugger_pause_scheduler = page_inspector.dom_debugger_pause_scheduler();
+        let page_stop = page_inspector
+            .isolate_backend_handle()
+            .page_execution_stop();
 
         let context_host = Rc::new(RefCell::new(PageScriptHost::new(
             document_runtime.as_mut(),
@@ -2197,6 +2200,7 @@ impl ScriptVmPageRealmBootstrap {
             bridge_bindings,
             backend_node_registry,
             dom_debugger_pause_scheduler,
+            page_stop,
             resource_completion_tx,
             top_level_navigation_handoff_tx,
             service_worker_task_tx,

@@ -41,10 +41,12 @@ async fn assert_document_retains_window_identity_after_close(replacement: bool) 
             task_sender.v8_foreground_task_sender(),
         )
         .expect("Page isolate");
+        let inspector = bootstrap.inspector_isolate_backend_handle();
+        let page_stop = inspector.page_execution_stop();
         let environment = RendererPageScriptEnvironment::new(
             12346,
             bootstrap.clone_renderer_document_isolate_handle_for_owner_retention(),
-            bootstrap.inspector_isolate_backend_handle(),
+            inspector,
             tasks.residence().runtime_source(),
             RendererTurnOutputJournal::new(
                 RendererOutputStreamIdentity::new_page_for_protocol_test(
@@ -99,6 +101,10 @@ async fn assert_document_retains_window_identity_after_close(replacement: bool) 
         .finish()
         .expect("replacement ownership");
 
+        assert!(std::rc::Rc::ptr_eq(
+            &vm._context_host.borrow().page_stop,
+            &page_stop
+        ));
         assert!(vm._context_host.borrow().browsing_context_is_closed());
         assert_eq!(*vm._context_host.borrow().browsing_context_name(), name);
         assert_eq!(

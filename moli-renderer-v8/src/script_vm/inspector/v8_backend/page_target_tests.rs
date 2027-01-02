@@ -267,7 +267,10 @@ fn page_close_survives_a_peer_interrupt_and_a_swallowed_termination() {
     );
     let scope = pin!(v8::HandleScope::new(&mut isolate));
     let scope = &mut scope.init();
-    backend.context_destroyed(v8::Local::new(scope, &context));
+    let context = v8::Local::new(scope, &context);
+    backend.context_destroyed(context);
+    drop(page);
+    assert!(page_close_termination_active(context));
     backend.context_destroyed(v8::Local::new(scope, &peer_context));
 }
 

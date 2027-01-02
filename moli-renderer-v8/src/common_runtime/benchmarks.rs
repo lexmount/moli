@@ -124,17 +124,17 @@ fn benchmark_common_runtime_binding_resolution() {
     // Lookup does not dereference the host. Identity validation and JS
     // invocation are deliberately outside this microbenchmark.
     let host = std::ptr::NonNull::<PageScriptHost>::dangling().as_ptr();
-    CommonRuntimeBinding::install_window(context, &common, host, &lifecycle);
-    context.set_slot(Rc::new(PageExecutionStop::default()));
+    let stop = Rc::new(Cell::new(false));
+    CommonRuntimeBinding::install_window(context, &common, host, &lifecycle, Rc::clone(&stop));
+    // Reproduce the old per-Context slot for the baseline only.
+    context.set_slot(stop);
     let scope = &mut v8::ContextScope::new(scope, context);
     let (binding, _) = CommonRuntimeBinding::from_scope(scope).unwrap();
-    // The native termination check already has the Context and binding.
-    // Isolate the cost of reading the stop signal from owner validation.
     compare(
         scope,
         "Window page stop check",
-        |_| (!crate::script_vm::page_close_termination_active(black_box(context))).then_some(host),
-        |_| (!black_box(binding.as_ref()).should_stop(black_box(context))).then_some(host),
+        |_| (!black_box(context).get_slot::<Cell<bool>>()?.get()).then_some(host),
+        |_| (!black_box(binding.as_ref()).should_stop()).then_some(host),
     );
     compare(
         scope,
