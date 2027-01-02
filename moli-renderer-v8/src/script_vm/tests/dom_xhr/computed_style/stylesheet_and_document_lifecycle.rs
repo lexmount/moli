@@ -396,6 +396,52 @@ fn marker_content_distinguishes_automatic_and_suppressed_numbering() {
 }
 
 #[test]
+fn computed_style_inherits_through_slotted_details_content() {
+    let mut vm = new_parsed_test_vm(
+        "https://details-inheritance.test/",
+        r#"<!doctype html><div id="host"><details open style="color:blue;font-size:20px">
+        <span>before</span><summary>first</summary><span><b>content</b></span>
+        <summary>second</summary><i style="color:purple">override</i></details></div>"#,
+    );
+    let result = vm.eval(r#"
+(() => {
+  const host = document.getElementById('host');
+  const root = host.attachShadow({mode: 'closed'});
+  root.innerHTML = `
+    <style>
+      ::slotted(details)::details-content {
+        color: red; --tone: normal; font-size: 150%; background-color: yellow;
+      }
+      .active ::slotted(details)::details-content { color: green; --tone: active; }
+    </style>
+    <div><slot></slot></div>`;
+  const wrapper = root.querySelector('div');
+  const details = host.firstElementChild;
+  const [before, first, content, second, override] = details.children;
+  const red = 'rgb(255, 0, 0)', green = 'rgb(0, 128, 0)', blue = 'rgb(0, 0, 255)';
+  const style = getComputedStyle(content);
+  const color = el => getComputedStyle(el).color;
+  const tone = () => style.getPropertyValue('--tone').trim();
+  if (color(details) !== blue || color(first) !== blue || color(second) !== red
+      || color(before) !== red || color(override) !== 'rgb(128, 0, 128)') return 'distribution';
+  if (style.color !== red || color(content.firstChild) !== red || tone() !== 'normal'
+      || style.fontSize !== '30px' || style.backgroundColor !== 'rgba(0, 0, 0, 0)') return 'cascade';
+  wrapper.className = 'active';
+  if (color(content.firstChild) !== green || style.color !== green || tone() !== 'active'
+      || color(first) !== blue) return 'invalidation';
+  details.prepend(second);
+  if (color(second) !== blue || color(first) !== green) return 'summary reassignment';
+  details.open = false;
+  if (style.color !== green) return 'closed';
+  root.querySelector('style').remove();
+  if (style.color !== blue || style.fontSize !== '20px' || tone() !== '') return 'rule removal';
+  return 'ok';
+})()
+"#).expect("details content should inherit through the pseudo-element");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn computed_style_refreshes_details_content_when_attributes_change() {
     let mut vm = new_storage_test_vm("https://details-content-style.test/");
 

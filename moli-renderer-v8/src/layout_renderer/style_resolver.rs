@@ -467,9 +467,6 @@ impl LayoutStyleResolver<DomHandle> for NativeLayoutStyleResolver<'_, '_, '_> {
         if !host.is_html_element_named(node, "details") {
             return None;
         }
-        if let Some(coverage) = &mut self.screen_style_coverage {
-            coverage.lazy_pseudo_owners.insert(node);
-        }
         let content = match &mut self.reads {
             LayoutStyleReads::Retained(pass) => {
                 pass.pseudo_style(node, &PseudoElement::DetailsContent)

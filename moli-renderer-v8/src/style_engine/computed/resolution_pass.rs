@@ -484,6 +484,9 @@ impl<'dom> StyleResolutionPass<'_, 'dom> {
         pseudo: &PseudoElement,
     ) -> Option<ServoArc<ComputedValues>> {
         let element = self.prepare(handle)?;
+        if pseudo.is_eager() {
+            return element.borrow_data()?.styles.pseudos.get(pseudo).cloned();
+        }
         let primary = element.borrow_data()?.styles.primary().clone();
         self.lazy_pseudo_style(handle, element, pseudo, &primary)
     }

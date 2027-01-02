@@ -2378,6 +2378,26 @@ impl<'a> TElement for StyleElement<'a> {
         self.as_node().traversal_parent()
     }
 
+    fn may_generate_pseudo(&self, pseudo: &PseudoElement, _primary: &ComputedValues) -> bool {
+        !matches!(pseudo, PseudoElement::DetailsContent)
+            || self.element().is_html_element("details")
+    }
+
+    fn inheritance_pseudo(&self, child: Option<Self>) -> Option<PseudoElement> {
+        if !self.element().is_html_element("details") {
+            return None;
+        }
+        // Only the first summary belongs to the summary slot. The remaining
+        // children inherit through the implicit details content slot.
+        if let Some(child) = child
+            && child.element().is_html_element("summary")
+            && self.host().dom().main_summary_child(self.handle()) == Some(child.handle())
+        {
+            return None;
+        }
+        Some(PseudoElement::DetailsContent)
+    }
+
     fn is_html_element(&self) -> bool {
         self.element().namespace() == "http://www.w3.org/1999/xhtml"
     }
