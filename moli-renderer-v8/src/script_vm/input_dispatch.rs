@@ -2836,6 +2836,53 @@ impl ScriptVm {
                             unsafe { &mut *runtime_ptr }
                                 .notify_input_user_activation(pointer_handle);
                         }
+                        let mut pointer_handle = pointer_handle;
+                        if event_name_for_pointer == "pointermove"
+                            && runtime().observes_raw_pointer_update(runtime_ptr, pointer_handle)
+                            && raw_pointer_update_is_exposed(scope, runtime_ptr, pointer_handle)
+                        {
+                            let mut raw = data;
+                            if let Some(previous) = previous {
+                                raw.coordinates = raw
+                                    .coordinates
+                                    .with_movement((point.x - previous.x, point.y - previous.y));
+                            }
+                            if let Some(update) = raw.construct(scope, "pointerrawupdate") {
+                                moli_webapi::events::state::inherit_event_time_stamp(
+                                    scope, update, event,
+                                );
+                                let _ = dispatch_public_event(
+                                    scope,
+                                    runtime_ptr,
+                                    pointer_handle,
+                                    update,
+                                );
+                                // A raw listener may redirect pointermove. The touch event
+                                // still uses the contact's original target.
+                                data.process_capture(scope, runtime_ptr, Some(event));
+                                let Some(next) = input_document.target_after_capture(
+                                    runtime(),
+                                    pointer_id,
+                                    Some(route),
+                                    position,
+                                ) else {
+                                    break 'pointer;
+                                };
+                                if next != pointer_handle {
+                                    data.update_boundary(
+                                        scope,
+                                        runtime_ptr,
+                                        Some(next),
+                                        position,
+                                        sampled.as_deref(),
+                                    );
+                                    pointer_handle = next;
+                                }
+                                if !input_document.contains(runtime(), pointer_handle) {
+                                    break 'pointer;
+                                }
+                            }
+                        }
                         let dispatched =
                             dispatch_public_event(scope, runtime_ptr, pointer_handle, event);
                         if event_name == "touchstart"

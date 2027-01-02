@@ -272,3 +272,43 @@ fn unexposed_raw_updates_leave_ordinary_and_chorded_moves_intact() {
         "pointermove:0|pointermove:5|pointermove:1"
     );
 }
+
+#[cfg(feature = "devtools")]
+#[test]
+fn touch_raw_update_can_transfer_capture_before_the_regular_move() {
+    let mut vm = new_rendered_test_vm(
+        "https://touch-raw-capture.test/",
+        r#"<div id="start" style="width:150px;height:150px"></div><div id="other"></div>"#,
+    );
+    vm.eval(
+        r#"
+        const other = document.getElementById('other');
+        const log = [];
+        for (const type of ['gotpointercapture', 'lostpointercapture', 'pointerup']) {
+            document.addEventListener(type, e => log.push(type + '@' + e.target.id));
+        }
+        for (const type of ['pointerrawupdate', 'pointermove']) {
+            document.addEventListener(type, e => {
+                log.push(type + '@' + e.target.id);
+                if (type === 'pointerrawupdate') other.setPointerCapture(e.pointerId);
+            });
+        }
+        document.addEventListener('touchmove', e => log.push('touchmove@' + e.changedTouches[0].target.id));
+        'ready'
+        "#,
+    )
+    .unwrap();
+    vm.publish_layout_for_test().unwrap();
+    for (name, x) in [("touchstart", 60.), ("touchmove", 67.), ("touchend", 67.)] {
+        vm.dispatch_touch_event_at_point(x, 60., name, false)
+            .unwrap();
+    }
+    assert_eq!(
+        vm.eval("log.join(' ')").unwrap(),
+        concat!(
+            "gotpointercapture@start pointerrawupdate@start ",
+            "lostpointercapture@start gotpointercapture@other ",
+            "pointermove@other touchmove@start pointerup@other lostpointercapture@other",
+        )
+    );
+}
