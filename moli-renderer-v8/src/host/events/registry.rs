@@ -230,15 +230,15 @@ impl HostEventTargetRegistry {
         &mut self,
         target: EventTargetHandle,
         event_type: &str,
-        matches: impl Fn(&Registration) -> bool,
+        matches: impl FnMut(&Registration) -> bool,
     ) -> Option<Registration> {
         let key = target.into();
         let listeners = self.targets.get_mut(&key)?;
-        let entries = listeners.types.get_mut(event_type)?;
+        let (type_index, _, entries) = listeners.types.get_full_mut(event_type)?;
         let index = entries.iter().position(matches)?;
         let removed = entries.remove(index);
         if entries.is_empty() {
-            listeners.types.shift_remove(event_type);
+            listeners.types.shift_remove_index(type_index);
         }
         if listeners.types.is_empty() && !listeners.has_inline_source {
             self.targets.remove(&key);
@@ -253,10 +253,24 @@ impl HostEventTargetRegistry {
         id: EventCallbackId,
         capture: bool,
     ) -> bool {
+        self.remove_listener_where(target, event_type, capture, |cb| cb == id)
+            .is_some()
+    }
+
+    // Match and remove from the same bucket. Handlers retain their own
+    // registration, even when they hold the same JS callback.
+    pub(crate) fn remove_listener_where(
+        &mut self,
+        target: EventTargetHandle,
+        event_type: &str,
+        capture: bool,
+        mut matches: impl FnMut(EventCallbackId) -> bool,
+    ) -> Option<EventCallbackId> {
         self.remove(target, event_type, |entry| {
-            entry.capture == capture && matches!(entry.kind, ListenerKind::Listener(cb) if cb == id)
-        })
-        .is_some()
+            entry.capture == capture
+                && matches!(entry.kind, ListenerKind::Listener(cb) if matches(cb))
+        })?
+        .callback_id()
     }
 
     pub(super) fn remove_registration(
