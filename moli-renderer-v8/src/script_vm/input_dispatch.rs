@@ -840,6 +840,16 @@ impl PreparedPointerEvent<'_> {
         runtime_ptr: *mut PageScriptHost,
         trigger: Option<v8::Local<'s, v8::Object>>,
     ) {
+        self.process_capture_with_touch_boundary(scope, runtime_ptr, trigger, None);
+    }
+
+    fn process_capture_with_touch_boundary<'s>(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        runtime_ptr: *mut PageScriptHost,
+        trigger: Option<v8::Local<'s, v8::Object>>,
+        touch: Option<(InputPosition, Option<&PublishedFrameGeometry>)>,
+    ) {
         let id = self.pointer.pointer_id;
         let (lost, pending) = unsafe { &mut *runtime_ptr }.begin_pointer_capture_transition(id);
         let dispatch = move |scope: &mut v8::PinScope<'s, '_>, name, target| {
@@ -856,6 +866,14 @@ impl PreparedPointerEvent<'_> {
         if let Some(pending) = pending
             && unsafe { &*runtime_ptr }.pointer_capture_target_is_current(pending)
         {
+            // Enter the new touch target before announcing capture. A listener
+            // can release it, but the current move still belongs to this target.
+            if let Some((position, sampled)) = touch {
+                self.update_boundary(scope, runtime_ptr, Some(pending.element), position, sampled);
+                if !unsafe { &*runtime_ptr }.pointer_capture_target_is_current(pending) {
+                    return;
+                }
+            }
             dispatch(scope, "gotpointercapture", pending.element);
             if let Some(document) =
                 unsafe { &mut *runtime_ptr }.finish_pointer_capture_transition(id, pending)
@@ -2778,7 +2796,12 @@ impl ScriptVm {
                     // Pending capture still belongs to the previous active Document.
                     unsafe { &mut *runtime_ptr }
                         .set_pointer_buttons_active(pointer_id, buttons != 0);
-                    data.process_capture(scope, runtime_ptr, Some(event));
+                    data.process_capture_with_touch_boundary(
+                        scope,
+                        runtime_ptr,
+                        Some(event),
+                        Some((position, sampled.as_deref())),
+                    );
                     let Some(input_document) = input_document else {
                         break 'pointer;
                     };
@@ -2794,9 +2817,6 @@ impl ScriptVm {
                     if event_name_for_pointer != "pointercancel" {
                         host.set_pointer_active_document(pointer_id, input_document.owner);
                     }
-                    if event_name == "touchstart" {
-                        host.set_pending_pointer_capture_target(pointer_id, pointer_handle);
-                    }
                     data.update_boundary(
                         scope,
                         runtime_ptr,
@@ -2805,6 +2825,11 @@ impl ScriptVm {
                         sampled.as_deref(),
                     );
                     if input_document.contains(runtime(), pointer_handle) {
+                        // Implicit capture starts after pointerover and pointerenter.
+                        if event_name == "touchstart" {
+                            unsafe { &mut *runtime_ptr }
+                                .set_pending_pointer_capture_target(pointer_id, pointer_handle);
+                        }
                         if event_name_for_pointer == "pointerup" {
                             unsafe { &mut *runtime_ptr }
                                 .notify_input_user_activation(pointer_handle);
