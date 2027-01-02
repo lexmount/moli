@@ -528,6 +528,78 @@ fn typed_values_keep_channel_and_numeric_identity_across_realms() {
 }
 
 #[test]
+fn style_source_field_distinguishes_rules_and_computed_styles_across_realms() {
+    let mut vm = receiver_test_vm();
+    vm.eval(r#"(() => {
+        const {child, check, assert} = receiverChecks;
+        for (const realm of [window, child]) {
+          const other = realm === window ? child : window;
+          const sheet = new other.CSSStyleSheet();
+          sheet.replaceSync('span { color: red; } @font-face {font-family: Test;src:local(Test)} @page {margin: 1px}');
+          const [rule, face, page] = sheet.cssRules;
+          const el = other.document.body.appendChild(other.document.createElement('span'));
+          el.style.color = 'blue';
+          const computed = other.getComputedStyle(el);
+          const base = realm.CSSStyleDeclaration.prototype;
+          const parent = Object.getOwnPropertyDescriptor(base, 'parentRule').get;
+          const color = Object.getOwnPropertyDescriptor(realm.CSSStyleProperties.prototype, 'color');
+          for (const source of [rule, face, page]) {
+            const style = source.style;
+            check(realm, style, parent);
+            assert(parent.call(style) === source, 'lost style rule');
+            assert(base.item.call(style, 0).length > 0, 'missing style rule declaration');
+          }
+          for (const style of [computed, el.style, rule.style]) {
+            check(realm, style, color.get);
+            check(realm, style, color.set);
+          }
+          assert(parent.call(computed) === null && parent.call(el.style) === null, 'spurious parent');
+          assert(color.get.call(computed) === 'rgb(0, 0, 255)', 'computed color');
+          Object.setPrototypeOf(rule.style, null);
+          color.set.call(rule.style, 'green');
+          assert(color.get.call(rule.style) === 'green' && color.get.call(el.style) === 'blue', 'style aliasing');
+          for (const bad of [face.style, page.style, el.dataset, el.classList]) {
+            try { color.get.call(bad); throw Error('wrong declaration accepted'); }
+            catch (e) { assert(e instanceof realm.TypeError, 'wrong declaration error'); }
+          }
+        }
+    })()"#).unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
+fn dataset_and_token_reflectors_keep_their_intrinsic_templates() {
+    let mut vm = receiver_test_vm();
+    vm.eval(r#"(() => {
+        const {child, check, assert} = receiverChecks;
+        for (const realm of [window, child]) {
+          const other = realm === window ? child : window;
+          const el = other.document.createElement('span');
+          const list = el.classList, map = el.dataset;
+          const {add, contains} = realm.DOMTokenList.prototype;
+          check(realm, list, add);
+          assert(list instanceof other.DOMTokenList && map instanceof other.DOMStringMap, 'wrapper realm');
+          map.myKey = 'first';
+          map[42] = 'answer';
+          add.call(list, 'first');
+          assert(map.myKey === 'first' && el.getAttribute('data-42') === 'answer', 'dataset indices');
+          assert(contains.call(list, 'first') && list[0] === 'first', 'initial class');
+          Object.setPrototypeOf(map, other.DOMTokenList.prototype);
+          Object.setPrototypeOf(list, null);
+          try { add.call(map, 'bad'); throw Error('dataset accepted as a class list'); }
+          catch (e) { assert(e instanceof realm.TypeError, 'wrong list receiver error'); }
+          map.myKey = 'second';
+          add.call(list, 'second');
+          assert(el.getAttribute('data-my-key') === 'second' && el.className === 'first second', 'shared owner');
+          delete map[42];
+          assert(!el.hasAttribute('data-42') && Object.keys(map).includes('myKey'), 'dataset enumeration');
+          assert(el.dataset === map && el.classList === list, 'wrapper identity');
+        }
+    })()"#).unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
 fn owner_and_selection_fields_follow_the_original_realm() {
     let mut vm = receiver_test_vm();
     vm.eval(

@@ -12,10 +12,13 @@ use crate::{custom_elements, document_runtime::DomHandle, util::v8_string};
 use anyhow::{Context, bail};
 use moli_webapi_declare::DataPropertyDescriptorDeclaration;
 
-pub(in crate::native_bridge) fn build_dom_string_map_wrapper_template<'s, 'i>(
-    scope: &mut v8::PinScope<'s, 'i, ()>,
-) -> v8::Local<'s, v8::ObjectTemplate> {
-    let template = moli_webapi_declare::web_api_object_template(scope, 2);
+// The registered template owns both the interceptor and the reflector.
+pub(crate) fn install_dom_string_map_template_bindings<'s>(
+    scope: &mut v8::PinScope<'s, '_, ()>,
+    constructor: v8::Local<'s, v8::FunctionTemplate>,
+) {
+    let template = constructor.instance_template(scope);
+    assert_eq!(template.internal_field_count(), 1);
     template.set_indexed_property_handler(
         v8::IndexedPropertyHandlerConfiguration::new()
             .getter(dataset_indexed_getter)
@@ -37,7 +40,6 @@ pub(in crate::native_bridge) fn build_dom_string_map_wrapper_template<'s, 'i>(
             .descriptor(dataset_named_descriptor)
             .flags(v8::PropertyHandlerFlags::ONLY_INTERCEPT_STRINGS),
     );
-    template
 }
 
 fn dataset_runtime_and_handle_from_object(

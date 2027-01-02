@@ -1,7 +1,7 @@
 use crate::document_runtime::DomHandle;
 use anyhow::{Context, bail};
 
-use super::super::super::super::{BridgeHandle, PageScriptHost, bridge_handle_from_object};
+use super::super::super::super::{BridgeHandle, PageScriptHost, style_bridge_handle};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StyleMode {
@@ -13,7 +13,7 @@ pub(in crate::native_bridge::element::styles) fn style_runtime_and_handle_from_o
     scope: &mut v8::PinScope<'_, '_>,
     object: v8::Local<'_, v8::Object>,
 ) -> anyhow::Result<(*mut PageScriptHost, DomHandle, StyleMode)> {
-    let (runtime_ptr, handle) = bridge_handle_from_object(scope, object)
+    let (runtime_ptr, handle) = style_bridge_handle(scope, object)
         .context("failed to resolve CSSStyleDeclaration wrapper")?;
     match handle {
         BridgeHandle::Style(handle) => Ok((runtime_ptr, handle, StyleMode::Inline)),

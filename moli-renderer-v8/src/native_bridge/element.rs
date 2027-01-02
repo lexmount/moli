@@ -252,7 +252,8 @@ pub(super) use content::{
     node_outer_text_setter_function, node_set_html_unsafe_callback, title_text_getter_function,
     title_text_setter_function,
 };
-pub(super) use dataset::{build_dom_string_map_wrapper_template, node_dataset_getter_function};
+pub(crate) use dataset::install_dom_string_map_template_bindings;
+pub(super) use dataset::node_dataset_getter_function;
 use details_dialog::{
     close_dialog_element, closed_details_ancestors_to_reveal, details_open_getter_function,
     details_open_setter_function, dialog_close_callback, dialog_closed_by_getter_function,

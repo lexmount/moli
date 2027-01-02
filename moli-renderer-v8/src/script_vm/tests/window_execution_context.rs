@@ -65,9 +65,7 @@ async fn assert_document_retains_window_identity_after_close(replacement: bool) 
             Url::parse("https://retiring-page.test/replacement").unwrap(),
         ));
         let document_bootstrap = if replacement {
-            environment
-                .bootstrap_replacement_document_isolate()
-                .expect("replacement isolate")
+            environment.bootstrap_replacement_document_isolate()
         } else {
             bootstrap.with_renderer_page_script_environment(environment.clone())
         };

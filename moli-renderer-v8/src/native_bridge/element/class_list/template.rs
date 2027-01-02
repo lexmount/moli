@@ -90,7 +90,7 @@ pub(crate) fn install_dom_token_list_template_bindings<'s>(
     // DOMTokenList has no public constructor. Every list uses this template,
     // including lists first obtained from a detached or child document.
     let instance = template.instance_template(scope);
-    assert!(instance.set_internal_field_count(2));
+    assert_eq!(instance.internal_field_count(), 1);
     instance.set_indexed_property_handler(
         v8::IndexedPropertyHandlerConfiguration::new()
             .getter(indexed::class_list_indexed_getter)

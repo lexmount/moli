@@ -10,9 +10,9 @@ use super::{
     util::{throw_type_error, v8_string},
     webidl,
 };
-use moli_webapi::css_declarations::style_rule_owner;
+use moli_webapi::css_declarations::{RULE_DESCRIPTORS, style_rule_owner};
 use moli_webapi_declare::{
-    __private::{prototype_signature, signed_instance},
+    __private::{prototype_member_signature, signed_instance},
     WebApiFunctionTemplate, WebApiInterfaceDescriptor,
 };
 
@@ -177,8 +177,15 @@ pub(crate) fn install_css_style_declaration_template_bindings<'s>(
             crate::native_bridge::element::install_style_indexed_handlers(scope, template)
         }
         "CSSPageDescriptors" | "CSSFontFaceDescriptors" => {
+            let owner = if interface_name == web_api_interfaces::CSSPageDescriptors::NAME {
+                web_api_interfaces::CSSPageDescriptors::DESCRIPTOR
+            } else {
+                web_api_interfaces::CSSFontFaceDescriptors::DESCRIPTOR
+            };
+            RULE_DESCRIPTORS
+                .install(scope, owner, template)
+                .expect("CSS rule descriptor field");
             let instance = template.instance_template(scope);
-            assert!(instance.set_internal_field_count(2));
             instance.set_indexed_property_handler(
                 v8::IndexedPropertyHandlerConfiguration::new()
                     .getter(rule_style_indexed_getter)
@@ -253,45 +260,52 @@ fn install_property_accessors<'s, O: PropertyOwner>(
     descriptors: &[&str],
 ) {
     // Share a single signature across all spellings on this prototype.
-    let signature = prototype_signature(scope, O::INTERFACE, prototype);
-    let mut define =
-        |name: &str, css: &str| {
-            // Preserve the IDL spelling and precompute the CSS alias at installation.
-            let Some(key) = v8_string(scope, name) else {
-                return;
-            };
-            let Some(css) = v8_string(scope, css) else {
-                return;
-            };
-            let getter = property_accessor_template(
-                scope,
-                name,
-                css,
-                0,
-                match signature {
-                    Some(signature) => v8::FunctionTemplate::builder(property_getter::<O, true>)
-                        .signature(signature),
-                    None => v8::FunctionTemplate::builder(property_getter::<O, false>),
-                },
-            );
-            let setter = property_accessor_template(
-                scope,
-                name,
-                css,
-                1,
-                match signature {
-                    Some(signature) => v8::FunctionTemplate::builder(property_setter::<O, true>)
-                        .signature(signature),
-                    None => v8::FunctionTemplate::builder(property_setter::<O, false>),
-                },
-            );
-            prototype.set_accessor_property(
-                key.into(),
-                Some(getter),
-                Some(setter),
-                v8::PropertyAttribute::NONE,
-            );
+    let signature = prototype_member_signature(scope, O::INTERFACE, prototype);
+    let mut define = |name: &str, css: &str| {
+        // Preserve the IDL spelling and precompute the CSS alias at installation.
+        let Some(key) = v8_string(scope, name) else {
+            return;
         };
+        let Some(css) = v8_string(scope, css) else {
+            return;
+        };
+        let getter = property_accessor_template(
+            scope,
+            name,
+            css,
+            0,
+            match signature {
+                Some(member) if member.published => {
+                    v8::FunctionTemplate::builder(style_named_property_getter_callback)
+                        .signature(member.signature)
+                }
+                Some(member) => v8::FunctionTemplate::builder(property_getter::<O, true>)
+                    .signature(member.signature),
+                None => v8::FunctionTemplate::builder(property_getter::<O, false>),
+            },
+        );
+        let setter = property_accessor_template(
+            scope,
+            name,
+            css,
+            1,
+            match signature {
+                Some(member) if member.published => {
+                    v8::FunctionTemplate::builder(style_named_property_setter_callback)
+                        .signature(member.signature)
+                }
+                Some(member) => v8::FunctionTemplate::builder(property_setter::<O, true>)
+                    .signature(member.signature),
+                None => v8::FunctionTemplate::builder(property_setter::<O, false>),
+            },
+        );
+        prototype.set_accessor_property(
+            key.into(),
+            Some(getter),
+            Some(setter),
+            v8::PropertyAttribute::NONE,
+        );
+    };
     let interface = O::INTERFACE.name();
     if interface != web_api_interfaces::CSSPageDescriptors::NAME {
         for (name, css) in &*STYLE_ACCESSORS {

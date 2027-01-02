@@ -1372,7 +1372,7 @@ impl RendererOwnerLocalStore {
             .and_then(|host| host.pages.get(&page_id))
             .map(|page| page.script_environment_pin.environment.clone())
         {
-            let bootstrap = environment.bootstrap_replacement_document_isolate()?;
+            let bootstrap = environment.bootstrap_replacement_document_isolate();
             let reservation_id = self.next_renderer_document_isolate_reservation_id;
             self.next_renderer_document_isolate_reservation_id = reservation_id
                 .checked_add(1)

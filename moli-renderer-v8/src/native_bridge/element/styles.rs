@@ -5,7 +5,7 @@ use style::selector_parser::PseudoElement;
 
 use crate::document_runtime::DomHandle;
 use crate::native_bridge::{
-    BridgeHandle, ComputedStyleTargetKey, PageScriptHost, bridge_handle_from_object,
+    BridgeHandle, ComputedStyleTargetKey, PageScriptHost, style_bridge_handle,
 };
 use crate::style_engine::StyleViewport;
 use crate::webidl;
@@ -161,7 +161,7 @@ fn style_object_read_target<'s>(
         return Ok(None);
     }
     let Ok((runtime_ptr, BridgeHandle::ComputedStyle(handle, descriptor))) =
-        bridge_handle_from_object(scope, style)
+        style_bridge_handle(scope, style)
     else {
         return Err(EmptyComputedStyle::Invalid);
     };
@@ -997,10 +997,14 @@ pub(crate) fn install_style_indexed_handlers<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     template: v8::Local<'s, v8::FunctionTemplate>,
 ) {
-    // Live styles use field 1 for the reflector and foreign computed
-    // styles also carry their producer realm in field 2.
+    moli_webapi::css_declarations::STYLE_PROPERTIES
+        .install(
+            scope,
+            crate::web_api_interfaces::CSSStyleProperties::DESCRIPTOR,
+            template,
+        )
+        .expect("CSS style fields");
     let instance = template.instance_template(scope);
-    assert!(instance.set_internal_field_count(3));
     instance.set_indexed_property_handler(
         v8::IndexedPropertyHandlerConfiguration::new()
             .getter(style_indexed_getter)
