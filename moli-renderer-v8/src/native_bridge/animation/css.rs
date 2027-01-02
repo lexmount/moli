@@ -114,11 +114,12 @@ pub(crate) fn note_style_mutations(
     let host = runtime.dom_host();
     for effect in effects {
         if let StyleMutationEffect::DisconnectedSubtrees { roots } = effect {
-            for &root in roots.iter() {
-                runtime
-                    .animation_service()
-                    .note_disconnected_subtree(host.shadow_including_subtree(root));
-            }
+            // Walk the roots only when a document has CSS state to update.
+            runtime.animation_service().note_disconnected_subtrees(
+                roots
+                    .iter()
+                    .flat_map(|&root| host.shadow_including_subtree(root)),
+            );
         }
     }
     for effect in effects {
