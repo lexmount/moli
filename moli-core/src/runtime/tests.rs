@@ -2814,17 +2814,18 @@ async fn wait_for_selector_cancellation_restores_entry_for_close() -> Result<()>
     Ok(())
 }
 
-// The fixture spends 10 seconds on the main response and 24 on a subresource.
-// Waiting on the shared budget leaves the activity pending. A renewed budget
-// is long enough to observe the activity completing.
-const SHARED_READINESS_TIMEOUT: Duration = Duration::from_secs(30);
+// The activity fits a fresh budget but exceeds the time remaining after
+// the main response. Scale both delays with the shared deadline.
+fn shared_readiness_timeout() -> Duration {
+    Duration::from_millis(support::deadline_test_ms(30_000))
+}
 
 #[tokio::test]
 async fn fetch_deadline_spans_lifecycle_selector_and_script_without_reset() -> Result<()> {
     let server = FixtureServer::spawn().await?;
     let browser = Browser::new(AppConfig::default())?;
     let renderer_owner = browser.js_runtime.renderer_owner_handle();
-    let deadline = FetchDeadline::new(SHARED_READINESS_TIMEOUT)?;
+    let deadline = FetchDeadline::new(shared_readiness_timeout())?;
     let fetched = browser
         .fetch_request_document_allow_http_error_with_wait_until_deadline(
             browser_navigation_request(&server.url("/wait-until-shared-deadline"))?,
@@ -2878,7 +2879,7 @@ async fn best_effort_page_readiness_consumes_only_the_remaining_fetch_deadline()
         RenderedDomWaitUntil::NetworkIdle,
         RenderedDomWaitUntil::DomStable,
     ] {
-        let deadline = FetchDeadline::new(SHARED_READINESS_TIMEOUT)?;
+        let deadline = FetchDeadline::new(shared_readiness_timeout())?;
         let fetched = browser
             .fetch_request_document_allow_http_error_with_wait_until_deadline(
                 browser_navigation_request(&url)?,
@@ -2934,7 +2935,7 @@ async fn page_fetch_wait_until_apis_do_not_restart_best_effort_timeout() -> Resu
         RenderedDomWaitUntil::DomStable,
     ] {
         let mut page = browser
-            .fetch_with_wait_until(&url, wait_until, SHARED_READINESS_TIMEOUT)
+            .fetch_with_wait_until(&url, wait_until, shared_readiness_timeout())
             .await?;
 
         assert!(

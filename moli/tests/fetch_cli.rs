@@ -29,7 +29,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 use strip_ansi_escapes::strip;
-use support::FixtureServer;
+use support::{FixtureServer, deadline_test_ms};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -3014,6 +3014,7 @@ fn cli_networkidle_timeout_logs_warning_and_returns_best_effort_output() -> Resu
     let runtime = fixture_runtime()?;
     let server = runtime.block_on(FixtureServer::spawn())?;
     let url = server.url("/wait-until-interval-fetch");
+    let timeout_ms = deadline_test_ms(10_000);
     let output = run_moli([
         "moli",
         "fetch",
@@ -3024,7 +3025,7 @@ fn cli_networkidle_timeout_logs_warning_and_returns_best_effort_output() -> Resu
         "--wait-until",
         "networkidle",
         "--timeout",
-        "10000",
+        &timeout_ms.to_string(),
         "--dump",
         "html",
         &url,
@@ -3046,7 +3047,10 @@ fn cli_networkidle_timeout_logs_warning_and_returns_best_effort_output() -> Resu
         "stderr={stderr}"
     );
     assert!(stderr.contains("wait_until=NetworkIdle"), "stderr={stderr}");
-    assert!(stderr.contains("timeout_ms=10000"), "stderr={stderr}");
+    assert!(
+        stderr.contains(&format!("timeout_ms={timeout_ms}")),
+        "stderr={stderr}"
+    );
     Ok(())
 }
 
@@ -3060,9 +3064,8 @@ fn assert_cli_best_effort_stage_uses_remaining_deadline(
     // Leave headroom for parsing under parallel CI. The readiness warning
     // exposes the actual budget handed to the stability stage, so test the
     // 500 ms deduction directly rather than wall-clock scheduler latency.
-    const TIMEOUT_MS: u64 = 30_000;
     const RESPONSE_DELAY_MS: u64 = 500;
-    let timeout = TIMEOUT_MS.to_string();
+    let timeout_ms = deadline_test_ms(30_000);
     let output = run_moli([
         "moli",
         "fetch",
@@ -3073,7 +3076,7 @@ fn assert_cli_best_effort_stage_uses_remaining_deadline(
         "--wait-until",
         wait_until,
         "--timeout",
-        &timeout,
+        &timeout_ms.to_string(),
         "--dump",
         "html",
         &server.url(path),
@@ -3095,7 +3098,7 @@ fn assert_cli_best_effort_stage_uses_remaining_deadline(
         "stderr={stderr}"
     );
     assert!(
-        stderr.contains(&format!("timeout_ms={TIMEOUT_MS}")),
+        stderr.contains(&format!("timeout_ms={timeout_ms}")),
         "stderr={stderr}"
     );
     let remaining_ms = stderr
@@ -3103,7 +3106,7 @@ fn assert_cli_best_effort_stage_uses_remaining_deadline(
         .find_map(|field| field.strip_prefix("remaining_ms=")?.parse::<u64>().ok())
         .unwrap_or_else(|| panic!("missing readiness budget: stderr={stderr}"));
     assert!(
-        remaining_ms <= TIMEOUT_MS - RESPONSE_DELAY_MS,
+        remaining_ms <= timeout_ms - RESPONSE_DELAY_MS,
         "wait_until={wait_until} restarted its timeout: remaining_ms={remaining_ms}; stderr={stderr}"
     );
     Ok(())
@@ -3207,8 +3210,11 @@ fn cli_zero_deadline_cannot_enter_a_best_effort_page_stage() -> Result<()> {
 
 fn assert_cli_quiet_page_uses_remaining_best_effort_budget(wait_until: &str) -> Result<()> {
     let runtime = fixture_runtime()?;
-    let server = runtime.block_on(timing::TimingFixture::spawn(timing::BECOMES_QUIET))?;
+    let server = runtime.block_on(timing::TimingFixture::spawn(
+        timing::BECOMES_QUIET.to_owned(),
+    ))?;
     let url = server.url();
+    let timeout_ms = deadline_test_ms(30_000);
     let output = run_moli([
         "moli",
         "fetch",
@@ -3219,7 +3225,7 @@ fn assert_cli_quiet_page_uses_remaining_best_effort_budget(wait_until: &str) -> 
         "--wait-until",
         wait_until,
         "--timeout",
-        timing::TIMEOUT_MS,
+        &timeout_ms.to_string(),
         "--dump",
         "html",
         &url,
@@ -3260,8 +3266,9 @@ fn cli_quiet_page_domstable_uses_remaining_best_effort_budget() -> Result<()> {
 #[test]
 fn cli_post_readiness_wait_cannot_restart_an_exhausted_best_effort_deadline() -> Result<()> {
     let runtime = fixture_runtime()?;
-    let server = runtime.block_on(timing::TimingFixture::spawn(timing::LATE_SELECTOR))?;
+    let server = runtime.block_on(timing::TimingFixture::spawn(timing::late_selector()))?;
     let url = server.url();
+    let timeout_ms = deadline_test_ms(30_000);
     let output = run_moli([
         "moli",
         "fetch",
@@ -3274,7 +3281,7 @@ fn cli_post_readiness_wait_cannot_restart_an_exhausted_best_effort_deadline() ->
         "--wait-selector",
         "#late-ready",
         "--timeout",
-        timing::TIMEOUT_MS,
+        &timeout_ms.to_string(),
         "--dump",
         "html",
         &url,
@@ -3290,7 +3297,9 @@ fn cli_post_readiness_wait_cannot_restart_an_exhausted_best_effort_deadline() ->
         "stderr={stderr}"
     );
     assert!(
-        stderr.contains("fetch readiness timed out after 30000 ms while waiting for a selector"),
+        stderr.contains(&format!(
+            "fetch readiness timed out after {timeout_ms} ms while waiting for a selector"
+        )),
         "stderr={stderr}"
     );
     Ok(())
@@ -3407,7 +3416,8 @@ fn cli_terminal_302_without_navigation_waits_then_returns_its_body() -> Result<(
     let url = server.url("/wait-until-redirect-status-no-navigation");
     // Initialization consumes this window, so leave time for the marker's
     // load-triggered timer even when a shared runner is busy.
-    let output = run_fetch_cli_with_dump_and_args(&url, "json", &["--redirect-wait-ms", "10000"])?;
+    let wait_ms = deadline_test_ms(10_000).to_string();
+    let output = run_fetch_cli_with_dump_and_args(&url, "json", &["--redirect-wait-ms", &wait_ms])?;
     runtime.block_on(server.shutdown());
 
     assert!(
@@ -3696,8 +3706,7 @@ fn cli_load_uses_one_timeout_across_403_replacement_navigation() -> Result<()> {
     use std::{sync::OnceLock, time::Duration};
     use tokio::time::Instant;
 
-    const READINESS_TIMEOUT: Duration = Duration::from_secs(30);
-    const CHALLENGE_RESPONSE_DELAY: Duration = Duration::from_secs(15);
+    let readiness_timeout = Duration::from_millis(deadline_test_ms(30_000));
     let runtime = fixture_runtime()?;
     const FINAL_HTML: &str = r#"<!doctype html><html><head></head><body><script>
         document.addEventListener('DOMContentLoaded', () => {
@@ -3718,8 +3727,8 @@ fn cli_load_uses_one_timeout_across_403_replacement_navigation() -> Result<()> {
             .route(
                 "/challenge",
                 get(
-                    |State(fixture): State<Arc<DeadlineFixture>>,
-                     headers: axum::http::HeaderMap| async move {
+                    move |State(fixture): State<Arc<DeadlineFixture>>,
+                          headers: axum::http::HeaderMap| async move {
                         if headers
                             .get("cookie")
                             .and_then(|value| value.to_str().ok())
@@ -3733,9 +3742,11 @@ fn cli_load_uses_one_timeout_across_403_replacement_navigation() -> Result<()> {
                         // Release after that budget and within a fresh budget
                         // starting after the delayed 403 response.
                         fixture.load_tail_ready_at.get_or_init(|| {
-                            Instant::now() + READINESS_TIMEOUT + Duration::from_secs(2)
+                            Instant::now()
+                                + readiness_timeout
+                                + Duration::from_millis(deadline_test_ms(2_000))
                         });
-                        tokio::time::sleep(CHALLENGE_RESPONSE_DELAY).await;
+                        tokio::time::sleep(readiness_timeout / 2).await;
                         (
                             StatusCode::FORBIDDEN,
                             Html(
@@ -3781,7 +3792,7 @@ fn cli_load_uses_one_timeout_across_403_replacement_navigation() -> Result<()> {
         });
         Ok::<_, anyhow::Error>((base, task))
     })?;
-    let timeout_ms = READINESS_TIMEOUT.as_millis().to_string();
+    let timeout_ms = readiness_timeout.as_millis().to_string();
     let args = ["--timeout", &timeout_ms, "--redirect-wait-ms", &timeout_ms];
     let output = run_fetch_cli_with_dump_and_args(&format!("{base}/challenge"), "html", &args)?;
     assert!(
@@ -4331,12 +4342,13 @@ fn cli_slow_streaming_500_and_page_wait_share_one_total_timeout() -> Result<()> 
     let runtime = fixture_runtime()?;
     let server = runtime.block_on(timing::TimingFixture::spawn_streaming_error())?;
     let url = server.url();
+    let timeout_ms = deadline_test_ms(30_000);
     let output = run_fetch_cli_with_dump_and_args(
         &url,
         "json",
         &[
             "--timeout",
-            timing::TIMEOUT_MS,
+            &timeout_ms.to_string(),
             "--wait-selector",
             "#slow-http-error-post-load-after-total-deadline",
         ],
@@ -4353,7 +4365,9 @@ fn cli_slow_streaming_500_and_page_wait_share_one_total_timeout() -> Result<()> 
     let stderr = clean_output(&output.stderr);
     assert!(stdout.is_empty(), "stdout={stdout}");
     assert!(
-        stderr.contains("fetch readiness timed out after 30000 ms while waiting for a selector"),
+        stderr.contains(&format!(
+            "fetch readiness timed out after {timeout_ms} ms while waiting for a selector"
+        )),
         "stderr={stderr}"
     );
     Ok(())
@@ -4634,7 +4648,7 @@ mod streaming_page_creation_timeout {
     use super::*;
 
     fn assert_clean_exit(wait_until: &str) -> Result<()> {
-        const TIMEOUT_MS: &str = "60000";
+        let timeout_ms = deadline_test_ms(60_000);
         let runtime = fixture_runtime()?;
         let server = runtime.block_on(FixtureServer::spawn())?;
         let url = server.url("/streaming/stalled-html-tail");
@@ -4654,7 +4668,7 @@ mod streaming_page_creation_timeout {
                 "--wait-until",
                 wait_until,
                 "--timeout",
-                TIMEOUT_MS,
+                &timeout_ms.to_string(),
                 "--dump",
                 "html",
                 &url,
@@ -4673,7 +4687,7 @@ mod streaming_page_creation_timeout {
         assert_single_fetch_failure_reason(
             &stderr,
             &url,
-            &format!("fetch readiness timed out after {TIMEOUT_MS} ms while streaming main body"),
+            &format!("fetch readiness timed out after {timeout_ms} ms while streaming main body"),
         );
         assert!(
             !stderr.contains("resident renderer page entry must retain an active PageVm"),
@@ -4769,6 +4783,7 @@ fn cli_timeout_reports_parser_blocking_stylesheet_as_one_reason() -> Result<()> 
     let runtime = fixture_runtime()?;
     let server = runtime.block_on(BlockingStylesheetTimeoutFixtureServer::spawn())?;
     let url = server.url();
+    let timeout_ms = deadline_test_ms(30_000);
     let output = run_moli([
         "moli",
         "fetch",
@@ -4781,7 +4796,7 @@ fn cli_timeout_reports_parser_blocking_stylesheet_as_one_reason() -> Result<()> 
         "--wait-until",
         "domcontentloaded",
         "--timeout",
-        timing::TIMEOUT_MS,
+        &timeout_ms.to_string(),
         "--dump",
         "html",
         &url,
@@ -4796,8 +4811,7 @@ fn cli_timeout_reports_parser_blocking_stylesheet_as_one_reason() -> Result<()> 
         &stderr,
         &url,
         &format!(
-            "fetch readiness timed out after {} ms while waiting for parser-blocking stylesheet",
-            timing::TIMEOUT_MS
+            "fetch readiness timed out after {timeout_ms} ms while waiting for parser-blocking stylesheet"
         ),
     );
     Ok(())

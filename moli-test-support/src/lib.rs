@@ -26,6 +26,17 @@ use tokio::{
 mod cdp;
 pub use cdp::discover_browser_websocket_url;
 
+/// Scale both sides of deliberate deadline tests together. Shared CI runners
+/// need the full scheduling margin. Ordinary success timeouts and subprocess
+/// watchdogs must not use this scale.
+pub fn deadline_test_ms(ms: u64) -> u64 {
+    if std::env::var_os("CI").is_some() {
+        ms
+    } else {
+        ms / 5
+    }
+}
+
 #[derive(Clone, Default)]
 struct FixtureRuntimeState {
     readiness_plan_response_applied: Arc<FixtureEvent>,

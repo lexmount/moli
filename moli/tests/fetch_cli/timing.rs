@@ -5,12 +5,13 @@ use std::convert::Infallible;
 use std::time::Duration;
 
 pub(super) const TIMEOUT_MS: &str = "30000";
-// Allow navigation to reach the intended timeout phase under shared runner load.
-pub(super) const PHASE_TIMEOUT_MS: &str = "15000";
 
-// A 10s main response leaves at most 20s for the 24s activity. Resetting the
-// readiness budget would let this exact page become quiet and return normally.
-// Both sides have seconds of scheduling slack instead of a sub-500ms window.
+pub(super) fn phase_timeout_ms() -> String {
+    deadline_test_ms(15_000).to_string()
+}
+
+// The main response and activity together exceed the shared deadline.
+// Restarting the budget would let this page become quiet and return normally.
 pub(super) const BECOMES_QUIET: &str = r#"<!doctype html><body data-activity="pending">
 <p>slow-main=ready</p>
 <script>
@@ -22,32 +23,42 @@ fetch('/activity').then(() => {
 }).catch(() => {});
 </script></body>"#;
 
-// NetworkIdle exhausts the shared 30s deadline before the selector appears.
+// NetworkIdle exhausts the shared deadline before the selector appears.
 // A fresh selector budget would observe it and incorrectly succeed, so this
 // regression uses the CLI result rather than a wall-clock upper bound.
-pub(super) const LATE_SELECTOR: &str = r#"<!doctype html><body>
+pub(super) fn late_selector() -> String {
+    format!(
+        r#"<!doctype html><body>
 <p>post-readiness-budget</p>
 <script>
-fetch('/pending').catch(() => {});
-setTimeout(() => {
+fetch('/pending').catch(() => {{}});
+setTimeout(() => {{
     const ready = document.createElement('div');
     ready.id = 'late-ready';
     document.body.appendChild(ready);
-}, 35000);
-</script></body>"#;
+}}, {delay});
+</script></body>"#,
+        delay = deadline_test_ms(35_000)
+    )
+}
 
-// Streaming spends 10s of the original 30s budget before Load. The selector
-// appears 25s after Load: beyond the shared deadline but within a fresh one.
-const STREAMING_ERROR_HEAD: &str = r#"<!doctype html><html><body>
+// Load consumes part of the deadline. The selector appears too late for
+// the remaining time, but would succeed with a fresh deadline.
+fn streaming_error_head() -> String {
+    format!(
+        r#"<!doctype html><html><body>
 <script>
-window.addEventListener('load', () => {
-    setTimeout(() => {
+window.addEventListener('load', () => {{
+    setTimeout(() => {{
         const ready = document.createElement('main');
         ready.id = 'slow-http-error-post-load-after-total-deadline';
         document.body.appendChild(ready);
-    }, 25000);
-});
-</script>"#;
+    }}, {delay});
+}});
+</script>"#,
+        delay = deadline_test_ms(25_000)
+    )
+}
 
 pub(super) struct TimingFixture {
     base_url: String,
@@ -55,19 +66,19 @@ pub(super) struct TimingFixture {
 }
 
 impl TimingFixture {
-    pub(super) async fn spawn(page: &'static str) -> Result<Self> {
+    pub(super) async fn spawn(page: String) -> Result<Self> {
         let app = Router::new()
             .route(
                 "/page",
                 get(move || async move {
-                    tokio::time::sleep(Duration::from_secs(10)).await;
+                    tokio::time::sleep(Duration::from_millis(deadline_test_ms(10_000))).await;
                     Html(page)
                 }),
             )
             .route(
                 "/activity",
                 get(|| async {
-                    tokio::time::sleep(Duration::from_secs(24)).await;
+                    tokio::time::sleep(Duration::from_millis(deadline_test_ms(24_000))).await;
                     "complete"
                 }),
             )
@@ -79,10 +90,12 @@ impl TimingFixture {
         let app = Router::new().route(
             "/page",
             get(|| async {
-                let head = stream::once(async { Ok::<_, Infallible>(STREAMING_ERROR_HEAD) });
+                let head = stream::once(async { Ok::<_, Infallible>(streaming_error_head()) });
                 let tail = stream::once(async {
-                    tokio::time::sleep(Duration::from_secs(10)).await;
-                    Ok::<_, Infallible>("<main id='streaming-tail'></main></body></html>")
+                    tokio::time::sleep(Duration::from_millis(deadline_test_ms(10_000))).await;
+                    Ok::<_, Infallible>(
+                        "<main id='streaming-tail'></main></body></html>".to_owned(),
+                    )
                 });
                 Response::builder()
                     .status(StatusCode::INTERNAL_SERVER_ERROR)

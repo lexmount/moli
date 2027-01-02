@@ -1,6 +1,6 @@
 use super::{
-    Output, clean_output, fixture_runtime, run_moli,
-    timing::{PHASE_TIMEOUT_MS, TIMEOUT_MS},
+    Output, clean_output, deadline_test_ms, fixture_runtime, run_moli,
+    timing::{TIMEOUT_MS, phase_timeout_ms},
     unique_temp_file_path,
 };
 use anyhow::Result;
@@ -156,7 +156,7 @@ fn idle_times_out_for_animation_frame_loops_in_all_layout_policies() -> Result<(
     for policy in [None, Some("--layout"), Some("--realtime")] {
         let mut args = vec!["--dump", "html"];
         args.extend(policy);
-        let output = run(&url, PHASE_TIMEOUT_MS, &args)?;
+        let output = run(&url, &phase_timeout_ms(), &args)?;
         let stderr = clean_output(&output.stderr);
         assert!(!output.status.success(), "policy={policy:?}");
         assert!(output.stdout.is_empty(), "policy={policy:?}");
@@ -538,11 +538,12 @@ fn idle_ignores_unstarted_ports_and_ports_without_receivers() -> Result<()> {
 
 #[test]
 fn idle_has_a_strict_timeout_for_resources_that_stay_alive() -> Result<()> {
+    let timeout = deadline_test_ms(5_000).to_string();
     for script in [
         "setInterval(() => {}, 30)",
         "const c = new MessageChannel(); c.port1.onmessage = () => {}",
     ] {
-        let output = run(&document(script), "5000", &["--dump", "html"])?;
+        let output = run(&document(script), &timeout, &["--dump", "html"])?;
         assert!(!output.status.success());
         assert!(output.stdout.is_empty());
         assert!(
@@ -561,7 +562,7 @@ fn idle_has_a_strict_timeout_for_live_workers_and_websockets() -> Result<()> {
         "globalThis.socket = new WebSocket(location.origin.replace('http:', 'ws:') + '/socket')",
     ] {
         let server = Server::new(script)?;
-        let output = run(&server.url, PHASE_TIMEOUT_MS, &["--dump", "html"])?;
+        let output = run(&server.url, &phase_timeout_ms(), &["--dump", "html"])?;
         assert!(!output.status.success());
         assert!(output.stdout.is_empty());
         assert!(
@@ -576,11 +577,11 @@ fn idle_has_a_strict_timeout_for_live_workers_and_websockets() -> Result<()> {
 // These tests need startup headroom while work after readiness must remain
 // outside its deadline. Keep that work longer than the entire readiness budget.
 const READINESS_TIMEOUT_MS: u64 = 10_000;
-const POST_READINESS_DELAY_MS: u64 = READINESS_TIMEOUT_MS + 1_000;
 
-fn delayed_post_readiness_eval() -> String {
+fn delayed_post_readiness_eval(timeout_ms: u64) -> String {
+    let delay_ms = timeout_ms + 1_000;
     format!(
-        "new Promise(resolve => setTimeout(() => {{ setInterval(() => {{}}, 60000); document.querySelector('main').textContent='done'; resolve('value'); }}, {POST_READINESS_DELAY_MS}))"
+        "new Promise(resolve => setTimeout(() => {{ setInterval(() => {{}}, 60000); document.querySelector('main').textContent='done'; resolve('value'); }}, {delay_ms}))"
     )
 }
 
@@ -671,8 +672,9 @@ fn idle_does_not_repeat_after_page_delay() -> Result<()> {
 
 #[test]
 fn idle_keeps_async_eval_outside_readiness_deadline() -> Result<()> {
-    let timeout = READINESS_TIMEOUT_MS.to_string();
-    let expression = delayed_post_readiness_eval();
+    let timeout_ms = deadline_test_ms(READINESS_TIMEOUT_MS);
+    let expression = delayed_post_readiness_eval(timeout_ms);
+    let timeout = timeout_ms.to_string();
     assert_done(run(
         &document(""),
         &timeout,
@@ -686,12 +688,12 @@ fn idle_keeps_async_eval_outside_readiness_deadline() -> Result<()> {
 
 #[test]
 fn idle_keeps_async_eval_file_outside_readiness_deadline() -> Result<()> {
-    let timeout = READINESS_TIMEOUT_MS.to_string();
+    let timeout = deadline_test_ms(READINESS_TIMEOUT_MS);
     let path = unique_temp_file_path("idle-async-eval", "eval.js")?;
-    std::fs::write(&path, delayed_post_readiness_eval())?;
+    std::fs::write(&path, delayed_post_readiness_eval(timeout))?;
     let output = run(
         &document(""),
-        &timeout,
+        &timeout.to_string(),
         &["--dump", "html", "--eval-file", path.to_str().unwrap()],
     );
     std::fs::remove_file(path)?;
@@ -701,11 +703,11 @@ fn idle_keeps_async_eval_file_outside_readiness_deadline() -> Result<()> {
 
 #[test]
 fn idle_keeps_page_delay_outside_readiness_deadline() -> Result<()> {
-    let timeout = READINESS_TIMEOUT_MS.to_string();
-    let delay = POST_READINESS_DELAY_MS.to_string();
+    let timeout = deadline_test_ms(READINESS_TIMEOUT_MS);
+    let delay = (timeout + 1_000).to_string();
     assert_done(run(
         &document("document.querySelector('main').textContent='done'"),
-        &timeout,
+        &timeout.to_string(),
         &["--dump", "html", "--delay-ms", &delay],
     )?);
     Ok(())
