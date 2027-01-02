@@ -42,38 +42,25 @@ fn push_unique_handle(handles: &mut Vec<DomHandle>, handle: DomHandle) {
 
 #[cfg(feature = "devtools")]
 fn hover_chain_for_input_hit(runtime: &PageScriptHost, hit: Option<DomHandle>) -> Vec<DomHandle> {
+    let dom = runtime.dom_host();
     let mut hovered = Vec::new();
     let mut visited = HashSet::new();
     let mut current = hit;
-    while let Some(handle) = current {
-        if !visited.insert(handle) {
+    while let Some(target) = current {
+        if !visited.insert(target) || !dom.is_connected(target) {
             break;
         }
-        let Some(node) = runtime.dom_host().node(handle) else {
-            break;
-        };
-        if node.is_element() {
+        // The top layer bounds the chain within this document. Continue
+        // independently at the embedding element in the parent document.
+        for handle in dom.focus_within_ancestors(Some(target)) {
             push_unique_handle(&mut hovered, handle);
             if let Some(control) = label_control_handle(runtime, handle) {
                 push_unique_handle(&mut hovered, control);
             }
         }
-        if let Some(slot) = runtime.dom_host().assigned_slot_for_node(handle) {
-            current = Some(slot);
-            continue;
-        }
-        if let Some(parent) = runtime.dom_host().parent_node(handle) {
-            current = if runtime.dom_host().is_shadow_root(parent) {
-                runtime.dom_host().shadow_root_host(parent)
-            } else {
-                Some(parent)
-            };
-            continue;
-        }
-        current = node
-            .is_document()
-            .then(|| runtime.child_browsing_context_host_for_document_handle(handle))
-            .flatten();
+        current = dom
+            .owner_document_handle(target)
+            .and_then(|document| runtime.child_browsing_context_host_for_document_handle(document));
     }
     hovered
 }
@@ -2225,6 +2212,16 @@ impl PageScriptHost {
         }
         self.request_realtime_rendering_opportunity();
         true
+    }
+
+    #[cfg(feature = "devtools")]
+    pub(crate) fn refresh_top_layer_hover(&mut self, element: DomHandle) {
+        // Opening or closing a top-layer element can change the ancestors
+        // matching :hover even when the pointer has not moved.
+        if self.dom_host().element_matches_hover(element) {
+            let hit = self.dom_host().hovered_element_handles().first().copied();
+            self.set_hovered_element_for_input(hit);
+        }
     }
 
     #[cfg(feature = "devtools")]
