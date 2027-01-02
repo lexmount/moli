@@ -47,3 +47,25 @@ fn svg_switch_mpath_interfaces_preserve_native_inheritance_and_realm_contracts()
   return true;
 })()"#).unwrap(), "true");
 }
+
+#[test]
+fn imported_svg_switch_preserves_mpath_reflection_independently() {
+    let mut vm = new_parsed_test_vm(
+        "https://svg.test/",
+        r##"<!doctype html><body><svg><switch><mpath href="#a"/></switch></svg>"##,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const source = document.querySelector('switch');
+  const copy = document.importNode(source, true);
+  copy.firstElementChild.href.baseVal = '#b';
+  return [copy instanceof SVGSwitchElement, copy.firstElementChild instanceof SVGMPathElement,
+          source.firstElementChild.href.baseVal, copy.firstElementChild.href.baseVal].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true|true|#a|#b");
+}
