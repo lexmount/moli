@@ -395,8 +395,35 @@ fn window_wrapper_template_is_deferred_until_the_first_popup() {
             v8::Local::<v8::Object>::try_from(global.get(scope, key.into()).unwrap()).unwrap();
         let handler = v8::Object::new(scope);
         let proxy = v8::Proxy::new(scope, first, handler).unwrap();
-        assert_eq!(first.internal_field_count(), 3);
-        assert_eq!(global.internal_field_count(), 1);
+        assert_eq!(first.internal_field_count(), 0);
+        assert_eq!(global.internal_field_count(), 0);
+        let host = crate::util::context_host_ptr_from_global_bridge(scope).unwrap();
+        for window in [global, first] {
+            assert_eq!(
+                crate::util::context_host_ptr_from_window_object(scope, window),
+                Some(host)
+            );
+            assert!(crate::web_api_interfaces::Window::is_instance(
+                scope, window
+            ));
+        }
+        assert!(crate::util::context_host_ptr_from_window_object(scope, proxy.into()).is_none());
+        // Other wrappers can carry the same external pointer in their own layout.
+        let template = v8::ObjectTemplate::new(scope);
+        assert!(template.set_internal_field_count(3));
+        let other = template.new_instance(scope).unwrap();
+        let external = v8::External::new(scope, host.cast());
+        assert!(
+            other.set_internal_field(crate::native_bridge::WRAPPER_HOST_FIELD, external.into())
+        );
+        assert!(crate::util::context_host_ptr_from_window_object(scope, other).is_none());
+        assert!(crate::web_api_interfaces::EventTarget::is_instance(
+            scope, global
+        ));
+        assert!(!crate::web_api_interfaces::Window::is_instance(
+            scope,
+            proxy.into()
+        ));
         for name in ["Window", "EventTarget"] {
             let (template, _) =
                 crate::context_bootstrap::IntrinsicInterface::constructor_template(scope, name)?;

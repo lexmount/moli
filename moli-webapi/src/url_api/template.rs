@@ -30,7 +30,10 @@ struct UrlTemplateDeclaration {
 pub fn build_url_constructor_template<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
 ) -> v8::Local<'s, v8::FunctionTemplate> {
-    let template = UrlTemplateDeclaration::build(scope);
+    let template = UrlTemplateDeclaration::build_with_constructor(
+        scope,
+        moli_webapi_declare::WebApiConstructor::Canonical,
+    );
     initialize_url_prototype_accessors(scope, template.prototype_template(scope));
     template
 }

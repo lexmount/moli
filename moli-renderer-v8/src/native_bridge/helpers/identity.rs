@@ -43,15 +43,11 @@ pub(in crate::native_bridge) fn bridge_handle_from_object(
             moli_webapi_declare::WebApiInstance::resolve_any(
                 scope,
                 object,
-                &[
-                    api::CSSStyleProperties::DESCRIPTOR,
-                    api::Window::DESCRIPTOR,
-                    api::Node::DESCRIPTOR,
-                ],
+                &[api::CSSStyleProperties::DESCRIPTOR, api::Node::DESCRIPTOR],
             )
             .context("object has no bridge reflector")?;
-            // A foreign producer retains a realm token. Windows store an
-            // External here, and local styles leave this field empty.
+            // A foreign producer retains a realm token. Local styles leave
+            // this field empty.
             object
                 .get_internal_field(scope, crate::native_bridge::WRAPPER_HOST_FIELD)
                 .and_then(|value| v8::Local::<v8::Object>::try_from(value).ok())

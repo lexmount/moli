@@ -53,5 +53,8 @@ struct FormDataTemplateDeclaration {
 pub fn build_form_data_constructor_template<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
 ) -> v8::Local<'s, v8::FunctionTemplate> {
-    FormDataTemplateDeclaration::build(scope)
+    FormDataTemplateDeclaration::build_with_constructor(
+        scope,
+        moli_webapi_declare::WebApiConstructor::Canonical,
+    )
 }

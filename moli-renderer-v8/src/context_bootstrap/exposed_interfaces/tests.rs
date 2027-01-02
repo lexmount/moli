@@ -1323,3 +1323,44 @@ fn worker_geometry_interfaces_use_worker_specific_matrix_surface() {
         r#"{"constructors":"function,function,function,function,function,function,function","strings":"TypeError,TypeError","tags":"[object DOMMatrix],[object DOMMatrixReadOnly],[object DOMMatrix]","windowOnly":"false,false,false,false,false,false","operations":true,"lengths":"0,0"}"#
     );
 }
+
+#[test]
+fn window_proxy_follows_its_attached_context_without_a_type_slot() {
+    crate::ensure_v8_for_test();
+    let mut isolate = v8::Isolate::new(Default::default());
+    v8::scope!(let scope, &mut isolate);
+    let assets = crate::context_bootstrap::ContextBootstrapAssets::build(scope).unwrap();
+    let facade = assets.cross_origin_window_global_template(scope);
+    let page = assets.global_template(scope);
+    let observer = v8::Context::new(scope, Default::default());
+    let scope = &mut v8::ContextScope::new(scope, observer);
+    let mut previous: Option<v8::Local<v8::Object>> = None;
+    for template in [facade, page, facade, page] {
+        let context = v8::Context::new(
+            scope,
+            v8::ContextOptions {
+                global_template: Some(template),
+                global_object: previous.map(Into::into),
+                ..Default::default()
+            },
+        );
+        let proxy = context.global(scope);
+        if let Some(previous) = previous {
+            assert_eq!(proxy, previous);
+        }
+        assert_eq!(proxy.internal_field_count(), 0);
+        assert!(web_api_interfaces::Window::is_instance(scope, proxy));
+        assert!(web_api_interfaces::EventTarget::is_instance(scope, proxy));
+        assert_eq!(
+            moli_webapi_declare::web_api_object_type(scope, proxy)
+                .unwrap()
+                .name(),
+            "Window"
+        );
+        context.detach_global();
+        assert!(!web_api_interfaces::Window::is_instance(scope, proxy));
+        assert!(!web_api_interfaces::EventTarget::is_instance(scope, proxy));
+        assert!(moli_webapi_declare::web_api_object_type(scope, proxy).is_none());
+        previous = Some(proxy);
+    }
+}
