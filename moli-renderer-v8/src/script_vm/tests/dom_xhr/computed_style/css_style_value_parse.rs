@@ -378,3 +378,26 @@ fn css_numeric_parse_handles_wide_expressions_and_recovers_after_excessive_nesti
         .unwrap();
     assert_eq!(result, "1|SyntaxError|40000|1|3");
 }
+
+#[test]
+fn typed_color_copy_preserves_the_source_after_a_later_change() {
+    let mut vm = new_parsed_test_vm(
+        "https://typed-om.test/",
+        "<!doctype html><body><div></div><div></div>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const [a,b] = document.querySelectorAll('div');
+  a.attributeStyleMap.set('color', 'rgb(1,2,3)');
+  const saved = a.attributeStyleMap.get('color');
+  a.style.color = 'rgb(4,5,6)';
+  b.attributeStyleMap.set('color', saved);
+  return [a.style.color, b.style.color].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "rgb(4, 5, 6)|rgb(1, 2, 3)");
+}
