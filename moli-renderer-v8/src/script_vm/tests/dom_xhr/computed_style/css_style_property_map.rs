@@ -1,6 +1,27 @@
 use super::*;
 
 #[test]
+fn typed_list_write_keeps_all_previous_entries_after_an_invalid_tail() {
+    let mut vm = new_parsed_test_vm("https://typed-om.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const style = document.body.attributeStyleMap;
+  const property = 'transition-duration';
+  style.set(property, CSS.s(1), CSS.s(2));
+  const previous = style.getAll(property);
+  let error;
+  try { style.set(property, CSS.s(3), CSS.px(2)); } catch (e) { error = e.name; }
+  return [error, previous.join(','), style.getAll(property).join(',')].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "TypeError|1s,2s|1s,2s");
+}
+
+#[test]
 fn typed_corner_radius_rejects_time_without_mutating_the_declared_length() {
     let mut vm = new_parsed_test_vm("https://typed-om.test/", "<!doctype html><body><div></div>");
     let result = vm
