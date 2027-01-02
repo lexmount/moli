@@ -3,7 +3,10 @@ use super::*;
 use crate::document_runtime::DomHandle;
 use crate::dom::native::NodeType;
 use crate::native_bridge::callback_value_dom_handle;
-use crate::native_bridge::element::contenteditable_editing_host;
+use crate::native_bridge::element::{
+    StyleObservation, contenteditable_editing_host, selection_text_style,
+};
+use crate::style_engine::ComputedDisplayKind;
 use crate::util::{context_host_ptr_from_global_bridge, node_wrapper_from_handle};
 
 pub(super) fn selection_modify_target<'s>(
@@ -134,8 +137,14 @@ fn native_selection_modify_target_in_editing_host(
                 return Some((previous, offset.min(previous_len)));
             }
             (_, "character") => {
-                if let Some(next) = character_boundary(&text, offset, direction == "forward") {
-                    return Some((node, next));
+                if let Some(target) = inline_character_target(
+                    runtime,
+                    editing_host,
+                    node,
+                    offset,
+                    direction == "forward",
+                ) {
+                    return Some(target);
                 }
             }
             ("forward", "word") => {
@@ -160,6 +169,124 @@ fn native_selection_modify_target_in_editing_host(
         offset,
         direction,
     )
+}
+
+// At an inline boundary the end of one text node and the start of the
+// next represent the same caret position. Stop at a line break, atomic
+// inline, or non-editable subtree so the ordinary boundary rules apply.
+fn adjacent_inline_text(
+    runtime: &PageScriptHost,
+    styles: &mut StyleObservation<'_>,
+    host: DomHandle,
+    mut node: DomHandle,
+    forward: bool,
+) -> Option<DomHandle> {
+    let dom = runtime.dom_host().dom();
+    let mut descend = false;
+    loop {
+        if node == host {
+            return None;
+        }
+        let current = dom.node(node)?;
+        let child = descend
+            .then(|| {
+                if forward {
+                    current.first_child()
+                } else {
+                    current.last_child()
+                }
+            })
+            .flatten();
+        if let Some(next) = child.or_else(|| {
+            if forward {
+                current.next_sibling()
+            } else {
+                current.prev_sibling()
+            }
+        }) {
+            node = next;
+            descend = true;
+        } else {
+            node = dom.parent_node(node)?;
+            descend = false;
+        }
+        let current = dom.node(node)?;
+        if let Some(text) = current.as_text() {
+            if !text.data().is_empty() {
+                return Some(node);
+            }
+        } else if let Some(element) = current.as_element()
+            && (node == host
+                || element.is_html_element("br")
+                || !node_belongs_to_editing_host(runtime, host, node)
+                || !matches!(
+                    selection_text_style(styles, node)?.display,
+                    ComputedDisplayKind::Inline | ComputedDisplayKind::Contents
+                ))
+        {
+            return None;
+        }
+    }
+}
+
+fn inline_character_target(
+    runtime: &PageScriptHost,
+    host: DomHandle,
+    mut node: DomHandle,
+    mut offset: u32,
+    forward: bool,
+) -> Option<(DomHandle, u32)> {
+    let dom = runtime.dom_host().dom();
+    let mut styles = StyleObservation::new(runtime);
+    let mut collapsed = None;
+    let mut skip_spaces = false;
+    let is_space = |unit: u16| matches!(unit, 9 | 10 | 12 | 13 | 32);
+    loop {
+        let text = dom.node(node)?.as_text()?.data();
+        let units = || text.encode_utf16();
+        let parent = dom.parent_node(node)?;
+        let preserve = selection_text_style(&mut styles, parent)?.preserve_spaces;
+        if forward {
+            // Only the first unit of a collapsed run consumes a step.
+            if !preserve
+                && (skip_spaces
+                    || (offset > 0 && units().nth(offset as usize - 1).is_some_and(is_space)))
+            {
+                skip_spaces = true;
+                offset += units()
+                    .skip(offset as usize)
+                    .take_while(|&u| is_space(u))
+                    .count() as u32;
+            }
+        } else if !preserve {
+            let spaces = units()
+                .take(offset as usize)
+                .fold(0, |count, unit| if is_space(unit) { count + 1 } else { 0 });
+            if spaces != 0 {
+                offset -= spaces;
+                collapsed = Some((node, offset));
+                if offset != 0 {
+                    return collapsed;
+                }
+            } else if collapsed.is_some() {
+                return collapsed;
+            }
+        } else if collapsed.is_some() {
+            return collapsed;
+        }
+        if let Some(next) = character_boundary(text, offset, forward) {
+            return Some((node, next));
+        }
+        let Some(next) = adjacent_inline_text(runtime, &mut styles, host, node, forward) else {
+            return collapsed;
+        };
+        node = next;
+        offset = if forward {
+            0
+        } else {
+            dom.node(node)?.as_text()?.data().encode_utf16().count() as u32
+        };
+    }
 }
 
 fn native_selection_modify_target_from_editing_boundary(

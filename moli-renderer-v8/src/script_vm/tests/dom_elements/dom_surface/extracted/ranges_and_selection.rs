@@ -2379,3 +2379,47 @@ fn deletion_respects_editing_boundaries_and_document_design_mode() {
         .unwrap();
     assert_eq!(result, "abcfixedxz");
 }
+
+#[test]
+fn selection_modify_steps_over_visible_characters_across_inline_boundaries() {
+    let mut vm = new_parsed_test_vm(
+        "https://selection-modify-inline.test/",
+        "<!doctype html><div contenteditable></div>",
+    );
+    let result = eval_with_layout_publications(&mut vm, r#"
+(function* () {
+  const host = document.querySelector("div");
+  host.focus();
+  const s = getSelection();
+  const out = [];
+  for (const [left, right] of [["abc", "def"], ["abc  ", "def"], ["abc ", " def"], ["abc", "  def"]]) {
+    host.innerHTML = "<b>" + left + "</b><i>" + right + "</i>";
+    const a = host.firstChild.firstChild;
+    const b = host.lastChild.firstChild;
+    s.collapse(a, 3);
+    const step = direction => {
+      s.modify("move", direction, "character");
+      return (s.focusNode === a ? "a" : s.focusNode === b ? "b" : "?") + s.focusOffset;
+    };
+    out.push(step("right"), step("right"));
+    s.collapse(b, right.indexOf("d"));
+    out.push(step("left"), step("left"));
+  }
+  host.style.whiteSpace = "pre";
+  host.innerHTML = "<b>a</b><i>  😊e\u0301</i>";
+  // Publish the preformatted run before reading the rendered selection text.
+  yield;
+  s.collapse(host.firstChild.firstChild, 1);
+  for (let i = 0; i < 4; i++) {
+    s.modify("extend", "forward", "character");
+    out.push(s.focusOffset);
+  }
+  out.push(s.toString() === host.lastChild.textContent);
+  return out.join(" ");
+})()
+"#).unwrap();
+    assert_eq!(
+        result,
+        "b1 b2 a2 a1 a4 b1 a3 a2 a4 b2 a3 a2 b1 b3 b0 a2 1 2 4 6 true"
+    );
+}
