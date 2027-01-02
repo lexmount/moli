@@ -92,3 +92,30 @@ fn window_canvas_2d_mixin_checks_its_specific_context_type() {
         "#,
     );
 }
+
+#[test]
+fn composite_operations_restore_after_erasing_part_of_a_row() {
+    let mut vm = new_parsed_test_vm("https://canvas.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const canvas = document.createElement('canvas');
+  canvas.width = 4;
+  canvas.height = 2;
+  const ctx = canvas.getContext('2d');
+  const pixel = x => Array.from(ctx.getImageData(x, 0, 1, 1).data);
+
+  ctx.fillStyle = 'red';
+  ctx.fillRect(0, 0, 3, 1);
+  ctx.save();
+  ctx.globalCompositeOperation = 'destination-out';
+  ctx.fillRect(0, 0, 1, 1);
+  ctx.restore();
+  return [pixel(0), pixel(1), ctx.globalCompositeOperation].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "0,0,0,0|255,0,0,255|source-over");
+}
