@@ -673,3 +673,21 @@ fn xml_serializer_preserves_prefixed_attributes_on_the_default_namespace() {
         .unwrap();
     assert_eq!(result, "urn:root|urn:attr|v|plain");
 }
+
+#[test]
+fn xml_parsing_retains_cdata_comments_and_processing_instructions() {
+    let mut vm = new_parsed_test_vm("https://xml.test/", "<!doctype html><body>");
+    let result = vm.eval(
+        r#"
+(() => {
+  const doc = new DOMParser().parseFromString(
+    '<?head ok?><r>a<![CDATA[<b>]]><!--x--><?inside yes?>c</r>', 'application/xml');
+  const kinds = node => Array.from(node.childNodes, child => child.nodeType);
+  const root = doc.documentElement;
+  const instruction = root.childNodes[3];
+  return [kinds(doc), kinds(root), root.textContent, instruction.target, instruction.data].join('|');
+})()
+"#,
+    ).unwrap();
+    assert_eq!(result, "7,1|3,4,8,7,3|a<b>c|inside|yes");
+}
