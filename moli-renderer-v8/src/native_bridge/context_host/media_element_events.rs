@@ -134,6 +134,17 @@ impl MediaElementEventState {
 }
 
 impl PageScriptHost {
+    pub(crate) fn discard_queued_volume_changes(&mut self, handle: DomHandle) {
+        // Already selected tasks also consult this ledger before dispatch.
+        self.media_element_events.events.retain(|pending| {
+            !matches!(
+                pending.payload(),
+                PendingMediaElementEventPayload::VolumeChange { media_handle }
+                    if *media_handle == handle
+            )
+        });
+    }
+
     pub(crate) fn queue_media_volume_change(
         &mut self,
         scope: &mut v8::PinScope<'_, '_>,

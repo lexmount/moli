@@ -368,6 +368,7 @@ pub(super) fn reset_media_load_state(
     runtime: &mut PageScriptHost,
     handle: crate::document_runtime::DomHandle,
 ) -> bool {
+    runtime.discard_queued_volume_changes(handle);
     let _ = runtime.cancel_pending_media_load_sequence(handle);
     runtime.dom_host_mut().set_media_current_src(handle, "");
     if let Some(rate) = runtime
