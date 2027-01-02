@@ -70,6 +70,51 @@ fn web_storage_uses_lazy_intrinsics_in_each_window() {
 }
 
 #[test]
+fn borrowed_storage_operations_keep_their_area_after_conversion() {
+    let mut vm = new_storage_html_test_vm("https://storage-native-area.test/");
+    assert_eq!(
+        vm.eval(
+            r#"(() => {
+        const frame = document.createElement('iframe');
+        document.documentElement.appendChild(frame);
+        const child = frame.contentWindow;
+        const local = localStorage, session = sessionStorage;
+        const get = child.Storage.prototype.getItem;
+        const set = Storage.prototype.setItem;
+        const length = Object.getOwnPropertyDescriptor(child.Storage.prototype, 'length').get;
+        const remove = child.Storage.prototype.removeItem;
+        const clear = Storage.prototype.clear;
+        set.call(local, 'name', 'local');
+        set.call(session, 'name', 'session');
+        const other = child.sessionStorage;
+        set.call(other, 'value', {toString() {
+            set.call(child.localStorage, 'value', 'local only');
+            Object.setPrototypeOf(other, null);
+            return 'session only';
+        }});
+        if (get.call(session, 'value') !== 'session only' ||
+            get.call(local, 'value') !== 'local only' ||
+            get.call(other, 'name') !== 'session' || length.call(other) !== 2)
+            throw Error('area identity');
+        let reads = 0;
+        for (const bad of [new Proxy(other, {}), Object.create(Storage.prototype), {}]) {
+            try {
+                set.call(bad, {toString() { ++reads; return 'x'; }}, 'wrong');
+                throw Error('invalid Storage accepted');
+            } catch (e) { if (!(e instanceof TypeError)) throw e; }
+        }
+        remove.call(other, 'value');
+        clear.call(child.localStorage);
+        return !reads && !length.call(local) && length.call(session) === 1 &&
+            get.call(session, 'name') === 'session' && get.call(other, 'value') === null;
+    })()"#
+        )
+        .unwrap(),
+        "true"
+    );
+}
+
+#[test]
 fn blank_window_only_materializes_bootstrap_required_interface_objects() {
     let mut vm = new_storage_test_vm("https://lazy-blank-window.test/");
     let (materialized, ready_templates) = vm

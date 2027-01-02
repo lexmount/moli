@@ -1,5 +1,10 @@
 use super::{NodeIteratorSnapshot, TreeWalkerSnapshot};
-use crate::native_bridge::{PageScriptHost, wrapper_runtime_ptr};
+use crate::native_bridge::{PageScriptHost, bridge::host_at};
+use moli_webapi_declare::{WebApiInstance, WebApiPayload};
+
+pub(super) const TRAVERSAL_FIELDS: WebApiPayload = WebApiPayload::new(2);
+pub(super) const STATE_ID: usize = 0;
+pub(super) const HOST: usize = 1;
 
 pub(super) struct TraversalSnapshot<S> {
     pub(super) runtime_ptr: *mut PageScriptHost,
@@ -7,11 +12,11 @@ pub(super) struct TraversalSnapshot<S> {
     pub(super) state: S,
 }
 
-pub(super) fn node_iterator_snapshot_from_object<'s>(
+pub(super) fn node_iterator_snapshot_from_receiver<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
+    receiver: WebApiInstance<'s>,
 ) -> Option<TraversalSnapshot<NodeIteratorSnapshot>> {
-    let (runtime_ptr, id) = traversal_identity(scope, object)?;
+    let (runtime_ptr, id) = traversal_identity(scope, receiver)?;
     let state = unsafe { &mut *runtime_ptr }
         .native_bridge_mut()
         .node_iterator_snapshot(scope, id)?;
@@ -22,11 +27,11 @@ pub(super) fn node_iterator_snapshot_from_object<'s>(
     })
 }
 
-pub(super) fn tree_walker_snapshot_from_object<'s>(
+pub(super) fn tree_walker_snapshot_from_receiver<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
+    receiver: WebApiInstance<'s>,
 ) -> Option<TraversalSnapshot<TreeWalkerSnapshot>> {
-    let (runtime_ptr, id) = traversal_identity(scope, object)?;
+    let (runtime_ptr, id) = traversal_identity(scope, receiver)?;
     let state = unsafe { &mut *runtime_ptr }
         .native_bridge_mut()
         .tree_walker_snapshot(scope, id)?;
@@ -39,15 +44,14 @@ pub(super) fn tree_walker_snapshot_from_object<'s>(
 
 pub(super) fn traversal_identity<'s>(
     scope: &mut v8::PinScope<'s, '_>,
-    object: v8::Local<'s, v8::Object>,
+    receiver: WebApiInstance<'s>,
 ) -> Option<(*mut PageScriptHost, u32)> {
-    let object = moli_webapi_declare::web_api_object_target(scope, object)?;
-    let runtime_ptr = wrapper_runtime_ptr(scope, object).ok()?;
-    let value = object.get_internal_field(scope, 1)?;
-    let value = v8::Local::<v8::Value>::try_from(value).ok()?;
-    let number = value.number_value(scope)?;
-    if !number.is_finite() || number < 1.0 || number.fract() != 0.0 {
-        return None;
-    }
-    Some((runtime_ptr, number as u32))
+    // The binding already authenticated the iterator or walker. Always
+    // take the ID and its owning page from the same checked receiver.
+    let object = receiver.target();
+    let offset = TRAVERSAL_FIELDS.offset(object)?;
+    let runtime_ptr = host_at(scope, object, offset + HOST).ok()?;
+    let value = object.get_internal_field(scope, offset + STATE_ID)?;
+    let id = v8::Local::<v8::Uint32>::try_from(value).ok()?.value();
+    (id != 0).then_some((runtime_ptr, id))
 }

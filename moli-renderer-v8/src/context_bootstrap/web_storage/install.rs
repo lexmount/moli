@@ -3,8 +3,8 @@ use super::callbacks::{
     storage_length_getter_callback, storage_remove_item_callback, storage_set_item_callback,
 };
 use super::helpers::{
-    STORAGE_KIND_INTERNAL_FIELD_INDEX, STORAGE_OWNER_INTERNAL_FIELD_INDEX, WebStorageOwner,
-    set_storage_owner_child_handle, web_storage_owner_for_window,
+    KIND, OWNER, STORAGE_FIELDS, WebStorageOwner, set_storage_owner_child_handle,
+    web_storage_owner_for_window,
 };
 use super::interceptors::{
     storage_indexed_definer, storage_indexed_deleter, storage_indexed_descriptor,
@@ -89,8 +89,10 @@ fn install_named_storage_runtime_state<'s>(
     let storage = web_api_interfaces::Storage::DESCRIPTOR.new_instance(scope)?;
     let storage_kind_value = v8_string(scope, storage_kind)
         .ok_or_else(|| anyhow!("failed to allocate storage kind `{storage_kind}`"))?;
-    let _ =
-        storage.set_internal_field(STORAGE_KIND_INTERNAL_FIELD_INDEX, storage_kind_value.into());
+    let offset = STORAGE_FIELDS
+        .offset(storage)
+        .ok_or_else(|| anyhow!("missing Storage fields"))?;
+    assert!(storage.set_internal_field(offset + KIND, storage_kind_value.into()));
     let owner = match web_storage_owner_for_window(scope, global) {
         WebStorageOwner::ActiveDocument => 0,
         WebStorageOwner::Child(handle) => {
@@ -100,7 +102,7 @@ fn install_named_storage_runtime_state<'s>(
         WebStorageOwner::LightweightPopup(popup_id) => popup_id,
     };
     let owner_value = v8::BigInt::new_from_u64(scope, owner);
-    let _ = storage.set_internal_field(STORAGE_OWNER_INTERNAL_FIELD_INDEX, owner_value.into());
+    assert!(storage.set_internal_field(offset + OWNER, owner_value.into()));
     set_private_value(scope, global, slot_name, storage.into());
     Ok(storage)
 }
@@ -111,8 +113,10 @@ pub(in crate::context_bootstrap) fn install_storage_template_bindings<'s>(
 ) {
     // Only instance fields distinguish local and session storage and their
     // owning Windows. The same interceptors serve every storage area.
+    STORAGE_FIELDS
+        .install(scope, web_api_interfaces::Storage::DESCRIPTOR, template)
+        .expect("Storage fields");
     let instance = template.instance_template(scope);
-    assert!(instance.set_internal_field_count(3));
     instance.set_indexed_property_handler(
         v8::IndexedPropertyHandlerConfiguration::new()
             .getter(storage_indexed_getter)

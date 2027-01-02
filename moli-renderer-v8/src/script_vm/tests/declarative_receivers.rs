@@ -528,6 +528,41 @@ fn typed_values_keep_channel_and_numeric_identity_across_realms() {
 }
 
 #[test]
+fn traversal_methods_use_the_receivers_page_and_state_id() {
+    let mut vm = receiver_test_vm();
+    vm.eval(r#"(() => {
+        const {child, assert, check} = receiverChecks;
+        for (const realm of [window, child]) {
+          const owner = realm === window ? child : window;
+          const root = owner.document.createElement('main');
+          const leaf = owner.document.createElement('div');
+          root.appendChild(leaf);
+          const iterator = owner.document.createNodeIterator(root, 1);
+          const walker = owner.document.createTreeWalker(root, 1);
+          const iterate = realm.NodeIterator.prototype.nextNode;
+          const walk = realm.TreeWalker.prototype.nextNode;
+          const node = Object.getOwnPropertyDescriptor(realm.TreeWalker.prototype, 'currentNode');
+          check(realm, iterator, iterate);
+          check(realm, walker, walk);
+          check(realm, walker, node.get);
+          check(realm, walker, node.set);
+          Object.setPrototypeOf(iterator, realm.TreeWalker.prototype);
+          Object.setPrototypeOf(walker, null);
+          for (const [fn, receiver] of [[iterate, walker], [walk, iterator]]) {
+            try { fn.call(receiver); throw Error('sibling traversal accepted'); }
+            catch (e) { assert(e instanceof realm.TypeError, 'wrong traversal error'); }
+          }
+          assert(iterate.call(iterator) === root, 'iterator root');
+          assert(walk.call(walker) === leaf && node.get.call(walker) === leaf, 'walker child');
+          node.set.call(walker, root);
+          assert(iterate.call(iterator) === leaf && node.get.call(walker) === root, 'independent state');
+          assert(iterate.call(iterator) === null && walk.call(walker) === leaf, 'end of traversal');
+        }
+    })()"#).unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
 fn rectangle_coordinates_never_select_the_native_type() {
     let mut vm = receiver_test_vm();
     vm.eval(

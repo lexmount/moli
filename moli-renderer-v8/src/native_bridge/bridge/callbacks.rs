@@ -126,7 +126,7 @@ pub(crate) fn wrapper_runtime_ptr(
     host_at(scope, object, crate::native_bridge::WRAPPER_HOST_FIELD)
 }
 
-fn host_at(
+pub(in crate::native_bridge) fn host_at(
     scope: &mut v8::PinScope<'_, '_>,
     object: v8::Local<'_, v8::Object>,
     field: usize,
