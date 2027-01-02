@@ -222,10 +222,11 @@ impl PreparedInterceptedNavigationRequest {
         resource: NavigationMainResource,
     ) -> Result<NavigationHopResponse> {
         let response = resource.fetch_result.response();
-        let capture = moli_web_mime::response_headers_indicate_raw_document(&response.headers)
-            || (self.handle_auth
-                && matches!(response.status, 401 | 407)
-                && extract_auth_challenge(&response.headers).is_some());
+        // Only the authentication retry path needs a captured challenge.
+        // A redirect or download can be accepted or replaced on headers alone.
+        let capture = self.handle_auth
+            && matches!(response.status, 401 | 407)
+            && extract_auth_challenge(&response.headers).is_some();
         if !capture {
             return Ok(NavigationHopResponse::Streaming(resource));
         }

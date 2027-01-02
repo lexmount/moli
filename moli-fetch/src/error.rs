@@ -1,6 +1,7 @@
 use anyhow::{Result, bail};
 use http::StatusCode;
 
+pub const NET_ERR_INVALID_RESPONSE_ERROR_TEXT: &str = "net::ERR_INVALID_RESPONSE";
 pub const NET_ERR_ABORTED_ERROR_TEXT: &str = "net::ERR_ABORTED";
 
 /// Explicit request cancellation, independent of diagnostic context or wording.
@@ -82,6 +83,35 @@ pub(crate) fn browser_network_error_text(error: &anyhow::Error) -> &'static str 
     }
 }
 
+/// A transfer known to be short, excluding explicit cancellation.
+pub fn is_response_body_truncated(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<curl::Error>()
+        .is_some_and(curl::Error::is_partial_file)
+        && !is_fetch_cancelled(error)
+}
+
+/// Classify a failed body while the original headers and typed transport
+/// error are still available, before sharing the cause with the parser.
+pub fn response_body_error_text(
+    error: &anyhow::Error,
+    headers: &[(String, Vec<u8>)],
+) -> &'static str {
+    if is_response_body_truncated(error) {
+        // curl reports the same partial-file error for both forms of HTTP/1 framing.
+        if headers.iter().any(|(name, value)| {
+            name.eq_ignore_ascii_case("transfer-encoding")
+                && value
+                    .split(|b| *b == b',')
+                    .any(|token| token.trim_ascii().eq_ignore_ascii_case(b"chunked"))
+        }) {
+            return "net::ERR_INCOMPLETE_CHUNKED_ENCODING";
+        }
+        return "net::ERR_CONTENT_LENGTH_MISMATCH";
+    }
+    browser_network_error_text(error)
+}
+
 /// A failed HTTPS GET that can be retried after a server certificate decision.
 pub fn tls_certificate_error_url(error: &anyhow::Error) -> Option<&url::Url> {
     let transport = error.downcast_ref::<curl::Error>()?;
@@ -153,6 +183,31 @@ mod tests {
                 "net::ERR_CONNECTION_RESET"
             );
         }
+    }
+
+    #[test]
+    fn truncated_fixed_length_and_chunked_responses_have_distinct_errors() {
+        let partial =
+            anyhow::Error::new(curl::Error::new(curl_sys::CURLE_PARTIAL_FILE)).context("transfer");
+        assert!(is_response_body_truncated(&partial));
+        assert_eq!(
+            response_body_error_text(&partial, &[("Content-Length".into(), b"20".to_vec())]),
+            "net::ERR_CONTENT_LENGTH_MISMATCH"
+        );
+        assert_eq!(
+            response_body_error_text(
+                &partial,
+                &[("Transfer-Encoding".into(), b"gzip, Chunked".to_vec())]
+            ),
+            "net::ERR_INCOMPLETE_CHUNKED_ENCODING"
+        );
+        // A cancellation can race with curl detecting a short body.
+        let cancelled = partial.context(FetchCancelled);
+        assert!(!is_response_body_truncated(&cancelled));
+        assert_eq!(
+            response_body_error_text(&cancelled, &[]),
+            NET_ERR_ABORTED_ERROR_TEXT
+        );
     }
 
     #[test]

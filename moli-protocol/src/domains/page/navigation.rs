@@ -13,7 +13,10 @@ use crate::automation::{
 use chromiumoxide_cdp::cdp::browser_protocol::page::{
     NavigateParams, NavigateToHistoryEntryParams, ReloadParams,
 };
-use moli_core::page::{ChildFrameDocumentOpenedSnapshot, CompletedPageCommand, PendingPageCommand};
+use moli_core::page::{
+    ChildFrameDocumentOpenedSnapshot, CompletedPageCommand, PendingPageCommand,
+    RendererPendingTopLevelHistoryTraversal,
+};
 use moli_fetch::NET_ERR_ABORTED_ERROR_TEXT;
 use moli_url_policy::route_navigation_url;
 use serde_json::{Value, json};
@@ -57,6 +60,8 @@ pub(super) struct PendingNavigateLoadCommand {
     pub(super) token: DocumentNavigationToken,
     pub(super) state: NavigationDispatchState,
     pub(super) job: BackgroundNavigationLoadJob,
+    body_completion_sender:
+        Option<tokio::sync::mpsc::UnboundedSender<BackgroundNavigationCompletion>>,
 }
 
 pub(crate) struct CompletedNavigateLoadCommand {
@@ -195,7 +200,17 @@ impl CompletedSameDocumentHistoryTraversalCommand {
 
 impl PendingNavigateLoadCommand {
     pub(super) async fn wait(self) -> CompletedNavigateLoadCommand {
-        let (navigation, _early_result_sent) = self.job.run(None).await;
+        // The command may still be waiting for Load when the body finishes.
+        // Publish the body through the same gate as the renderer's Load turn
+        // so a retained command result cannot take the terminal event first.
+        let sink = self.body_completion_sender.map(|sender| {
+            crate::conn::BackgroundNavigationBodyCompletionSink::new(
+                sender,
+                self.token.clone(),
+                self.state.clone(),
+            )
+        });
+        let (navigation, _early_result_sent) = self.job.run(sink).await;
         CompletedNavigateLoadCommand {
             prefix_events: self.prefix_events,
             token: self.token,
@@ -491,7 +506,7 @@ pub struct BackgroundMainDocumentBodyCompletion {
     body_progress_source: network::MainDocumentBodyProgressSource,
     prepared_progress: Option<network::MainDocumentProgressGate>,
     final_url: Url,
-    response_headers: Vec<(String, Vec<u8>)>,
+    document_mime: Option<std::sync::Arc<moli_web_mime::MimeType>>,
     response_from_cache: bool,
 }
 
@@ -504,7 +519,7 @@ impl BackgroundMainDocumentBodyCompletion {
         body_progress_source: network::MainDocumentBodyProgressSource,
         prepared_progress: Option<network::MainDocumentProgressGate>,
         final_url: Url,
-        response_headers: Vec<(String, Vec<u8>)>,
+        document_mime: Option<std::sync::Arc<moli_web_mime::MimeType>>,
         response_from_cache: bool,
     ) -> Self {
         state.reply_to = None;
@@ -516,7 +531,7 @@ impl BackgroundMainDocumentBodyCompletion {
             body_progress_source,
             prepared_progress,
             final_url,
-            response_headers,
+            document_mime,
             response_from_cache,
         }
     }
@@ -543,7 +558,7 @@ impl BackgroundMainDocumentBodyCompletion {
                     self.state.frame_id.clone(),
                     self.state.loader_id.clone(),
                     self.final_url,
-                    self.response_headers,
+                    self.document_mime,
                     self.response_from_cache,
                     body.clone(),
                 );
@@ -565,11 +580,9 @@ impl BackgroundMainDocumentBodyCompletion {
                     ?error,
                     "background main document body capture failed after lifecycle commit"
                 );
-                network::record_failed_main_document_response_body(
-                    conn,
-                    &self.state,
-                    format!("{error:#}"),
-                );
+                // The Document already owns the frame. Only terminate its network request.
+                let error_text = crate::conn::main_document_body_error_text(&error);
+                append_failed_document_events(conn, &mut events, &self.state, error_text);
             }
         }
         events
@@ -652,7 +665,7 @@ impl BackgroundNavigationCompletion {
         body_progress_source: network::MainDocumentBodyProgressSource,
         prepared_progress: Option<network::MainDocumentProgressGate>,
         final_url: Url,
-        response_headers: Vec<(String, Vec<u8>)>,
+        document_mime: Option<std::sync::Arc<moli_web_mime::MimeType>>,
         response_from_cache: bool,
     ) -> Self {
         Self::MainDocumentBody(Box::new(BackgroundMainDocumentBodyCompletion::new(
@@ -663,7 +676,7 @@ impl BackgroundNavigationCompletion {
             body_progress_source,
             prepared_progress,
             final_url,
-            response_headers,
+            document_mime,
             response_from_cache,
         )))
     }
@@ -1085,22 +1098,26 @@ pub(crate) fn push_superseded_navigation_result(
     }
 }
 
+pub(super) fn append_failed_document_events(
+    conn: &mut CdpConnection,
+    events: &mut Vec<BackgroundProtocolEvent>,
+    state: &NavigationDispatchState,
+    error_text: &str,
+) {
+    let mut progress = network::failed_navigation_progress_gate(conn, state, error_text);
+    network::MainDocumentProgressBackgroundEventBarrier::drain_until_body_finished_visible(
+        events,
+        &mut progress,
+    );
+    network::record_failed_main_document_response_body(conn, state, error_text.to_owned());
+}
+
 pub(crate) fn superseded_intercepted_navigation_events(
     conn: &mut CdpConnection,
     state: &NavigationDispatchState,
 ) -> Vec<BackgroundProtocolEvent> {
     let mut events = Vec::new();
-    let mut progress =
-        network::failed_navigation_progress_gate(conn, state, NET_ERR_ABORTED_ERROR_TEXT);
-    network::MainDocumentProgressBackgroundEventBarrier::drain_until_body_finished_visible(
-        &mut events,
-        &mut progress,
-    );
-    network::record_failed_main_document_response_body(
-        conn,
-        state,
-        NET_ERR_ABORTED_ERROR_TEXT.to_owned(),
-    );
+    append_failed_document_events(conn, &mut events, state, NET_ERR_ABORTED_ERROR_TEXT);
     let mut output = CommandOutputBuffer::default();
     push_superseded_navigation_result(&mut output, state);
     events.extend(
@@ -1370,7 +1387,7 @@ fn start_devtools_reload_command(
         return PageCommandTaskStep::Complete(CommandOutputPlan::error(-31998, "TargetNotLoaded"));
     };
     if conn
-        .mark_next_navigation_history_replace_current_for_owner(&owner)
+        .mark_next_navigation_history_reload_for_owner(&owner)
         .is_none()
     {
         return PageCommandTaskStep::Complete(CommandOutputPlan::error(-31998, "TargetNotLoaded"));
@@ -1450,6 +1467,30 @@ fn build_cdp_traverse_history_command(
     }
 }
 
+enum HistoryTraversalTarget {
+    Entry(i32),
+    Offset(i64),
+    Step(moli_session_history::SessionHistoryStepId),
+}
+
+impl From<&DevToolsHistoryTraversalDestination> for HistoryTraversalTarget {
+    fn from(destination: &DevToolsHistoryTraversalDestination) -> Self {
+        match destination {
+            DevToolsHistoryTraversalDestination::Entry { entry_id, .. } => Self::Entry(*entry_id),
+            DevToolsHistoryTraversalDestination::Delta(delta) => Self::Offset(*delta),
+        }
+    }
+}
+
+impl From<RendererPendingTopLevelHistoryTraversal> for HistoryTraversalTarget {
+    fn from(traversal: RendererPendingTopLevelHistoryTraversal) -> Self {
+        match traversal {
+            RendererPendingTopLevelHistoryTraversal::Offset(delta) => Self::Offset(delta),
+            RendererPendingTopLevelHistoryTraversal::Step(step) => Self::Step(step),
+        }
+    }
+}
+
 enum ResolvedDevToolsHistoryTraversal {
     Noop,
     Entry {
@@ -1459,10 +1500,10 @@ enum ResolvedDevToolsHistoryTraversal {
     },
 }
 
-fn resolve_devtools_history_traversal_destination(
+fn resolve_history_traversal_destination(
     conn: &mut CdpConnection,
     owner: &CommandOwnerScope,
-    destination: &DevToolsHistoryTraversalDestination,
+    destination: HistoryTraversalTarget,
 ) -> Result<ResolvedDevToolsHistoryTraversal, DevToolsError> {
     let Some((current_index, entries)) =
         conn.target_session_owner_navigation_history_snapshot_for_owner(owner)
@@ -1472,45 +1513,26 @@ fn resolve_devtools_history_traversal_destination(
             "TargetNotLoaded",
         ));
     };
+    let missing_entry =
+        || DevToolsError::new(DevToolsErrorKind::NoSuchHistoryEntry, "NoSuchHistoryEntry");
     let target_index = match destination {
-        DevToolsHistoryTraversalDestination::Entry { entry_id, .. } => entries
-            .iter()
-            .position(|entry| entry.id == *entry_id)
-            .ok_or_else(|| {
-                DevToolsError::new(DevToolsErrorKind::NoSuchHistoryEntry, "NoSuchHistoryEntry")
-            })?,
-        DevToolsHistoryTraversalDestination::Delta(delta) => {
-            let target_index = current_index as i128 + i128::from(*delta);
-            if target_index < 0 || target_index >= entries.len() as i128 {
-                return Err(DevToolsError::new(
-                    DevToolsErrorKind::NoSuchHistoryEntry,
-                    "NoSuchHistoryEntry",
-                ));
-            }
-            usize::try_from(target_index).map_err(|_| {
-                DevToolsError::new(DevToolsErrorKind::NoSuchHistoryEntry, "NoSuchHistoryEntry")
-            })?
+        HistoryTraversalTarget::Entry(id) => entries.iter().position(|entry| entry.id == id),
+        HistoryTraversalTarget::Offset(delta) => isize::try_from(delta)
+            .ok()
+            .and_then(|delta| current_index.checked_add_signed(delta)),
+        HistoryTraversalTarget::Step(step) => {
+            entries.iter().position(|entry| entry.step == Some(step))
         }
-    };
+    }
+    .ok_or_else(missing_entry)?;
+    let current_entry = entries.get(current_index).ok_or_else(missing_entry)?;
+    let target_entry = entries.get(target_index).ok_or_else(missing_entry)?;
     if target_index == current_index {
         return Ok(ResolvedDevToolsHistoryTraversal::Noop);
     }
-    let current_entry = entries.get(current_index).ok_or_else(|| {
-        DevToolsError::new(DevToolsErrorKind::NoSuchHistoryEntry, "NoSuchHistoryEntry")
-    })?;
-    let target_entry = entries.get(target_index).ok_or_else(|| {
-        DevToolsError::new(DevToolsErrorKind::NoSuchHistoryEntry, "NoSuchHistoryEntry")
-    })?;
-    let same_document_delta = (current_entry.document_sequence_number.is_some()
-        && current_entry.document_sequence_number == target_entry.document_sequence_number)
+    let same_document_delta = (current_entry.document_id == target_entry.document_id)
         .then(|| {
-            let current_index = i64::try_from(current_index).map_err(|_| {
-                DevToolsError::new(DevToolsErrorKind::NoSuchHistoryEntry, "NoSuchHistoryEntry")
-            })?;
-            let target_index = i64::try_from(target_index).map_err(|_| {
-                DevToolsError::new(DevToolsErrorKind::NoSuchHistoryEntry, "NoSuchHistoryEntry")
-            })?;
-            Ok::<_, DevToolsError>(target_index - current_index)
+            i64::try_from(target_index as i128 - current_index as i128).map_err(|_| missing_entry())
         })
         .transpose()?;
     Ok(ResolvedDevToolsHistoryTraversal::Entry {
@@ -1614,14 +1636,10 @@ fn start_history_traversal_url_fallback(
 pub(super) fn renderer_history_traversal_has_destination(
     conn: &mut CdpConnection,
     owner: &CommandOwnerScope,
-    delta: i64,
+    traversal: RendererPendingTopLevelHistoryTraversal,
 ) -> bool {
     matches!(
-        resolve_devtools_history_traversal_destination(
-            conn,
-            owner,
-            &DevToolsHistoryTraversalDestination::Delta(delta),
-        ),
+        resolve_history_traversal_destination(conn, owner, traversal.into()),
         Ok(ResolvedDevToolsHistoryTraversal::Entry { .. })
     )
 }
@@ -1629,26 +1647,25 @@ pub(super) fn renderer_history_traversal_has_destination(
 pub(super) fn start_session_owner_history_traversal_from_renderer(
     conn: &mut CdpConnection,
     owner: &CommandOwnerScope,
-    delta: i64,
+    traversal: RendererPendingTopLevelHistoryTraversal,
 ) -> PageCommandTaskStep {
     let reloaded_after_crash_session_ids = reloaded_after_crash_session_ids(conn, owner);
-    let destination = DevToolsHistoryTraversalDestination::Delta(delta);
-    let (entry_id, url) =
-        match resolve_devtools_history_traversal_destination(conn, owner, &destination) {
-            Ok(ResolvedDevToolsHistoryTraversal::Entry { entry_id, url, .. }) => (entry_id, url),
-            Ok(ResolvedDevToolsHistoryTraversal::Noop) => {
-                return PageCommandTaskStep::Complete(CommandOutputPlan::success());
-            }
-            Err(error) => {
-                tracing::debug!(
-                    session_id = owner.session_id(),
-                    delta,
-                    error = error.message.as_str(),
-                    "ignoring renderer history traversal without a browser-side destination"
-                );
-                return PageCommandTaskStep::Complete(CommandOutputPlan::success());
-            }
-        };
+    let (entry_id, url) = match resolve_history_traversal_destination(conn, owner, traversal.into())
+    {
+        Ok(ResolvedDevToolsHistoryTraversal::Entry { entry_id, url, .. }) => (entry_id, url),
+        Ok(ResolvedDevToolsHistoryTraversal::Noop) => {
+            return PageCommandTaskStep::Complete(CommandOutputPlan::success());
+        }
+        Err(error) => {
+            tracing::debug!(
+                session_id = owner.session_id(),
+                ?traversal,
+                error = error.message.as_str(),
+                "ignoring renderer history traversal without a browser-side destination"
+            );
+            return PageCommandTaskStep::Complete(CommandOutputPlan::success());
+        }
+    };
     start_resolved_history_traversal_command(
         conn,
         None,
@@ -1720,10 +1737,10 @@ fn start_devtools_traverse_history_command(
     command: &DevToolsTraverseHistoryCommand,
     options: DevToolsNavigationStartOptions,
 ) -> PageCommandTaskStep {
-    let (entry_id, url, same_document_delta) = match resolve_devtools_history_traversal_destination(
+    let (entry_id, url, same_document_delta) = match resolve_history_traversal_destination(
         conn,
         &options.owner,
-        &command.destination,
+        (&command.destination).into(),
     ) {
         Ok(ResolvedDevToolsHistoryTraversal::Noop) => {
             return PageCommandTaskStep::Complete(CommandOutputPlan::from_devtools_result(
@@ -2100,13 +2117,14 @@ pub(crate) fn emit_prepared_child_frame_activity(
         {
             continue;
         }
+        let navigation_url = commit.unreachable_url.as_deref().unwrap_or(&commit.url);
         let frame = frame_record_for_event(
             conn,
             &owner,
             &commit.frame_id,
             commit.parent_frame_id.as_deref(),
             &commit.loader_id,
-            &commit.url,
+            navigation_url,
         );
         let navigation_start_initiator =
             if browser_initiated_frame_id == Some(commit.frame_id.as_str()) {
@@ -2127,7 +2145,7 @@ pub(crate) fn emit_prepared_child_frame_activity(
                 event_session_id.as_deref(),
                 &commit.frame_id,
                 &commit.loader_id,
-                &commit.url,
+                navigation_url,
                 navigation_start_initiator,
             );
         }
@@ -2196,6 +2214,8 @@ pub(crate) fn emit_prepared_child_frame_activity(
                 commit.name.as_deref(),
                 &commit.loader_id,
                 &commit.url,
+                &commit.content_type,
+                commit.unreachable_url.as_deref(),
                 &security_origin,
                 &secure_context_type,
             );
@@ -2874,10 +2894,9 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
         ));
     }
 
-    if allow_background_navigation
-        && let Some(sender) =
-            conn.background_navigation_completion_sender(&navigation_state.target_owner)
-    {
+    let completion_sender =
+        conn.background_navigation_completion_sender(&navigation_state.target_owner);
+    if allow_background_navigation && let Some(sender) = completion_sender {
         let body_progress_source = if navigation_state.request_id.is_some() {
             let request_cookie_report = navigation_cookie_access_report_for_owner(
                 conn,
@@ -2987,6 +3006,7 @@ fn start_navigate_to_url_command_with_background_policy_and_request(
         token: document_navigation_token,
         state: navigation_state,
         job,
+        body_completion_sender: completion_sender,
     }))
 }
 

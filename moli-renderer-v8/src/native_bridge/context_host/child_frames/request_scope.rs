@@ -166,7 +166,7 @@ impl PageScriptHost {
         let document_url = self.child_browsing_context_current_url(handle)?;
         let scripting_enabled = self.child_browsing_context_scripting_enabled(handle);
         if entry.pending_attribute_bootstrap_commit()
-            && let Some(snapshot) = self
+            && let Ok(Some(snapshot)) = self
                 .materialize_local_child_snapshot_for_bootstrap(handle, entry.attribute_bootstrap())
         {
             if moli_url::is_about_blank(&snapshot.url)
@@ -816,7 +816,10 @@ impl PageScriptHost {
             return false;
         }
         self.child_browsing_context_current_url(handle)
-            .is_some_and(|url| url.scheme() == "data")
+            .is_some_and(|url| {
+                url.scheme() == "data"
+                    || url.as_str() == moli_page_types::navigation::NETWORK_ERROR_PAGE_URL
+            })
     }
 
     pub(crate) fn child_browsing_context_scripting_enabled(&self, handle: DomHandle) -> bool {
@@ -946,8 +949,10 @@ fn child_snapshot_base_url(
     fallback: Url,
     scripting_enabled: bool,
 ) -> Url {
-    let document = crate::parser::HtmlParser::with_scripting_enabled(scripting_enabled)
-        .parse(snapshot.url.clone(), snapshot.markup.clone());
+    let document = crate::parser::HtmlParser::with_scripting_enabled(scripting_enabled).parse(
+        snapshot.url.clone(),
+        snapshot.document.parser_input().to_owned(),
+    );
     document
         .document()
         .map(|doc| doc.base_url().clone())

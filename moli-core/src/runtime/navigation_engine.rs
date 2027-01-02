@@ -31,7 +31,7 @@ use std::sync::Arc;
 use url::Url;
 
 #[derive(Debug, Clone)]
-struct DocumentPageLoadOptions {
+pub struct DocumentPageLoadOptions<Body, Headers> {
     pub window_identity: moli_renderer_v8::RendererPageWindowIdentity,
     pub resource_source: CommittedDocumentResourceSource,
     pub root_frame_id: Option<String>,
@@ -42,8 +42,8 @@ struct DocumentPageLoadOptions {
     pub redirected: bool,
     pub redirect_count: usize,
     pub response_status: u16,
-    pub response_headers: Vec<(String, Vec<u8>)>,
-    pub response_body: String,
+    pub response_headers: Headers,
+    pub response_body: Body,
     pub document_start_scripts: Vec<DocumentStartScript>,
     pub runtime_bindings: Vec<crate::page::RuntimeBindingRegistration>,
     pub runtime_inspector_session_restore_snapshots: Vec<RendererInspectorSessionRestoreSnapshot>,
@@ -1850,41 +1850,45 @@ impl NavigationEngine {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
-    async fn prepare_streaming_raw_page_from_external_body_async(
+    pub async fn prepare_streaming_document(
         &mut self,
-        page_reservation: impl Into<moli_renderer_v8::RendererDocumentPreparationTarget>,
-        window_identity: moli_renderer_v8::RendererPageWindowIdentity,
-        cookie_store: SharedBrowserCookieStore,
-        web_storage: RendererWebStorageHandles,
-        indexed_db_manager: Option<WeakIndexedDbManager>,
-        storage_bucket_store: Option<SharedStorageBucketStore>,
-        requested_url: Url,
-        final_url: Url,
-        navigation_initiator_url: Option<Url>,
-        redirected: bool,
-        redirect_count: usize,
-        response_status: u16,
-        response_headers: Vec<(String, Vec<u8>)>,
-        raw_body: ExternalRawDocumentBodyStream,
-        document_start_scripts: Vec<DocumentStartScript>,
-        runtime_bindings: Vec<crate::page::RuntimeBindingRegistration>,
-        runtime_inspector_session_restore_snapshots: Vec<RendererInspectorSessionRestoreSnapshot>,
-        extra_http_headers: moli_fetch::RequestHeaders,
-        script_execution_disabled: bool,
-        bypass_content_security_policy: bool,
-        emulated_media: EmulatedMediaOverrides,
-        viewport_surface: Option<ViewportSurface>,
-        network_offline: bool,
-        blocked_url_patterns: Vec<String>,
-        fetch_subresource_interception_classes: SubresourceInterceptionClasses,
+        page_reservation: moli_renderer_v8::RendererDocumentPreparationTarget,
+        storage: NavigationPageStorageHandles,
+        options: DocumentPageLoadOptions<
+            ExternalRawDocumentBodyStream,
+            moli_fetch::DocumentHeaders,
+        >,
+        reserved_service_worker_client: Option<RendererReservedServiceWorkerClient>,
         stage: PageVmInitStage,
         reply_boundary: moli_renderer_v8::RendererReplyBoundary,
-        root_frame_id: Option<String>,
-        resource_source: CommittedDocumentResourceSource,
-        reserved_service_worker_client: Option<RendererReservedServiceWorkerClient>,
-        main_document_commit: Option<RendererMainDocumentCommit>,
     ) -> Result<PreparedDocumentPage> {
+        let (cookie_store, web_storage, indexed_db_manager, storage_bucket_store) =
+            storage.into_parts();
+        let DocumentPageLoadOptions {
+            window_identity,
+            resource_source,
+            root_frame_id,
+            main_document_commit,
+            requested_url,
+            final_url,
+            navigation_initiator_url,
+            redirected,
+            redirect_count,
+            response_status,
+            response_headers,
+            response_body: raw_body,
+            document_start_scripts,
+            runtime_bindings,
+            runtime_inspector_session_restore_snapshots,
+            extra_http_headers,
+            script_execution_disabled,
+            bypass_content_security_policy,
+            emulated_media,
+            viewport_surface,
+            network_offline,
+            blocked_url_patterns,
+            fetch_subresource_interception_classes,
+        } = options;
         let synthetic = matches!(resource_source, CommittedDocumentResourceSource::Synthetic);
         let loader = self.resource_request_client_for_committed_document(
             cookie_store,
@@ -1962,83 +1966,13 @@ impl NavigationEngine {
         Ok(PreparedDocumentPage { prepared })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub async fn prepare_streaming_raw_page_from_external_body_with_storage_and_inspector_session_restores_async(
-        &mut self,
-        page_reservation: impl Into<moli_renderer_v8::RendererDocumentPreparationTarget>,
-        window_identity: moli_renderer_v8::RendererPageWindowIdentity,
-        storage: NavigationPageStorageHandles,
-        requested_url: Url,
-        final_url: Url,
-        navigation_initiator_url: Option<Url>,
-        redirected: bool,
-        redirect_count: usize,
-        response_status: u16,
-        response_headers: Vec<(String, Vec<u8>)>,
-        raw_body: ExternalRawDocumentBodyStream,
-        document_start_scripts: Vec<DocumentStartScript>,
-        runtime_bindings: Vec<crate::page::RuntimeBindingRegistration>,
-        runtime_inspector_session_restore_snapshots: Vec<RendererInspectorSessionRestoreSnapshot>,
-        extra_http_headers: moli_fetch::RequestHeaders,
-        script_execution_disabled: bool,
-        bypass_content_security_policy: bool,
-        emulated_media: EmulatedMediaOverrides,
-        viewport_surface: Option<ViewportSurface>,
-        network_offline: bool,
-        blocked_url_patterns: Vec<String>,
-        fetch_subresource_interception_classes: SubresourceInterceptionClasses,
-        stage: PageVmInitStage,
-        reply_boundary: moli_renderer_v8::RendererReplyBoundary,
-        root_frame_id: Option<String>,
-        resource_source: CommittedDocumentResourceSource,
-        reserved_service_worker_client: Option<RendererReservedServiceWorkerClient>,
-        main_document_commit: Option<RendererMainDocumentCommit>,
-    ) -> Result<PreparedDocumentPage> {
-        let (cookie_store, web_storage, indexed_db_manager, storage_bucket_store) =
-            storage.into_parts();
-        self.prepare_streaming_raw_page_from_external_body_async(
-            page_reservation,
-            window_identity,
-            cookie_store,
-            web_storage,
-            indexed_db_manager,
-            storage_bucket_store,
-            requested_url,
-            final_url,
-            navigation_initiator_url,
-            redirected,
-            redirect_count,
-            response_status,
-            response_headers,
-            raw_body,
-            document_start_scripts,
-            runtime_bindings,
-            runtime_inspector_session_restore_snapshots,
-            extra_http_headers,
-            script_execution_disabled,
-            bypass_content_security_policy,
-            emulated_media,
-            viewport_surface,
-            network_offline,
-            blocked_url_patterns,
-            fetch_subresource_interception_classes,
-            stage,
-            reply_boundary,
-            root_frame_id,
-            resource_source,
-            reserved_service_worker_client,
-            main_document_commit,
-        )
-        .await
-    }
-
     async fn build_html_page_from_response_options_async(
         &mut self,
         cookie_store: SharedBrowserCookieStore,
         web_storage: RendererWebStorageHandles,
         indexed_db_manager: Option<WeakIndexedDbManager>,
         storage_bucket_store: Option<SharedStorageBucketStore>,
-        options: DocumentPageLoadOptions,
+        options: DocumentPageLoadOptions<String, Vec<(String, Vec<u8>)>>,
     ) -> Result<BuiltDocumentPage> {
         let loader = self.resource_request_client_for_committed_document(
             cookie_store,

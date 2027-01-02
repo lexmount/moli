@@ -2,6 +2,7 @@ use encoding_rs::{CoderResult, Decoder, Encoding};
 use moli_charset_parser::{HtmlMetaCharsetParser, HtmlMetaCharsetScanResult};
 
 use crate::encoding_for_label;
+use moli_web_mime::{MimeType, extract_response_mime_type};
 
 const DEFAULT_HTML_DOCUMENT_ENCODING: &str = "windows-1252";
 const UTF16LE_XML_PREFIX: &[u8; 6] = b"<\0?\0x\0";
@@ -63,10 +64,37 @@ pub struct DocumentStreamingDecoder {
 }
 
 impl DocumentStreamingDecoder {
-    /// Decode a text document without interpreting literal HTML/XML declarations.
-    /// JSON uses UTF-8 regardless of charset (RFC 8259, sections 8.1 and 11).
-    /// Other text honors BOMs, transport charsets and inherited encodings
-    /// before falling back to heuristic detection.
+    /// Use the loader's selected record, even when interception later changed
+    /// the exposed headers. A URL-derived type supplies no transport charset.
+    pub fn from_document_mime(
+        mime: Option<&MimeType>,
+        content_type: Option<&str>,
+        url_hint: &str,
+        detector: LegacyEncodingDetector,
+        inherited_encoding: Option<&str>,
+    ) -> Self {
+        if let Some(content_type) = content_type.filter(|s| moli_web_mime::is_text_document_mime(s))
+        {
+            Self::text(
+                mime,
+                url_hint,
+                detector,
+                moli_web_mime::is_json_mime(content_type),
+                inherited_encoding,
+            )
+        } else if content_type.is_some_and(moli_web_mime::is_xml_document_mime) {
+            Self::xml(mime)
+        } else {
+            Self::new_with_options(
+                mime,
+                inherited_encoding,
+                inherited_encoding.is_none().then_some(url_hint),
+                inherited_encoding.is_none().then_some(detector),
+                DocumentDeclarationPolicy::Html,
+            )
+        }
+    }
+
     pub fn new_text_document(
         headers: &[(String, Vec<u8>)],
         url_hint: &str,
@@ -74,9 +102,26 @@ impl DocumentStreamingDecoder {
         json: bool,
         inherited_encoding: Option<&str>,
     ) -> Self {
+        Self::text(
+            extract_response_mime_type(headers).as_ref(),
+            url_hint,
+            detector,
+            json,
+            inherited_encoding,
+        )
+    }
+
+    /// JSON uses UTF-8 regardless of charset (RFC 8259, sections 8.1 and 11).
+    fn text(
+        mime: Option<&MimeType>,
+        url_hint: &str,
+        detector: LegacyEncodingDetector,
+        json: bool,
+        inherited_encoding: Option<&str>,
+    ) -> Self {
         if json {
             let mut decoder =
-                Self::new_with_options(&[], None, None, None, DocumentDeclarationPolicy::Text);
+                Self::new_with_options(None, None, None, None, DocumentDeclarationPolicy::Text);
             decoder.start_decoder(encoding_rs::UTF_8, false);
             return decoder;
         }
@@ -84,7 +129,7 @@ impl DocumentStreamingDecoder {
         let inherited_encoding =
             inherited_encoding.filter(|label| encoding_for_label(label).is_some());
         Self::new_with_options(
-            headers,
+            mime,
             inherited_encoding,
             Some(url_hint),
             inherited_encoding.is_none().then_some(detector),
@@ -95,8 +140,12 @@ impl DocumentStreamingDecoder {
     /// Decode XML using BOMs, transport charsets, and its initial declaration.
     /// HTML meta elements never select an encoding; undeclared XML uses UTF-8.
     pub fn new_xml_document(headers: &[(String, Vec<u8>)]) -> Self {
+        Self::xml(extract_response_mime_type(headers).as_ref())
+    }
+
+    fn xml(mime: Option<&MimeType>) -> Self {
         Self::new_with_options(
-            headers,
+            mime,
             Some("UTF-8"),
             None,
             None,
@@ -105,7 +154,13 @@ impl DocumentStreamingDecoder {
     }
 
     pub fn new(headers: &[(String, Vec<u8>)]) -> Self {
-        Self::new_with_options(headers, None, None, None, DocumentDeclarationPolicy::Html)
+        Self::new_with_options(
+            extract_response_mime_type(headers).as_ref(),
+            None,
+            None,
+            None,
+            DocumentDeclarationPolicy::Html,
+        )
     }
 
     pub fn new_with_legacy_encoding_detector(
@@ -114,7 +169,7 @@ impl DocumentStreamingDecoder {
         detector: LegacyEncodingDetector,
     ) -> Self {
         Self::new_with_options(
-            headers,
+            extract_response_mime_type(headers).as_ref(),
             None,
             Some(url_hint),
             Some(detector),
@@ -127,7 +182,7 @@ impl DocumentStreamingDecoder {
         fallback_encoding: Option<&str>,
     ) -> Self {
         Self::new_with_options(
-            headers,
+            extract_response_mime_type(headers).as_ref(),
             fallback_encoding,
             None,
             None,
@@ -136,14 +191,14 @@ impl DocumentStreamingDecoder {
     }
 
     fn new_with_options(
-        headers: &[(String, Vec<u8>)],
+        mime: Option<&MimeType>,
         fallback_encoding: Option<&str>,
         url_hint: Option<&str>,
         legacy_encoding_detector: Option<LegacyEncodingDetector>,
         declaration_policy: DocumentDeclarationPolicy,
     ) -> Self {
         Self {
-            transport_encoding: moli_web_mime::extract_response_mime_type(headers)
+            transport_encoding: mime
                 .and_then(|mime| mime.parameter("charset").and_then(encoding_for_label)),
             fallback_encoding: fallback_encoding
                 .and_then(encoding_for_label)

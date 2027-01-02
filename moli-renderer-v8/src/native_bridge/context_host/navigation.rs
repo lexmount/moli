@@ -343,7 +343,7 @@ impl PageScriptHost {
 
     pub(crate) fn record_pending_top_level_history_traversal(&mut self, delta: i64) {
         self.clear_pending_top_level_navigation();
-        let traversal = RendererPendingTopLevelHistoryTraversal { delta };
+        let traversal = RendererPendingTopLevelHistoryTraversal::Offset(delta);
         if self.append_live_turn_owner_action(
             crate::runtime::RendererOwnerAction::TopLevelHistoryTraversal(traversal),
         ) {

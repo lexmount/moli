@@ -2330,8 +2330,15 @@ async fn committed_srcdoc_navigation_uses_document_url_and_appends_history_entry
         "true|1"
     );
 
-    vm.eval(r#"document.getElementById("srcdoc-commit-history").srcdoc = "replacement""#)
-        .expect("srcdoc replacement should queue");
+    vm.eval(
+        r#"
+        const currentFrame = document.getElementById("srcdoc-commit-history");
+        globalThis.previousLength = history.length;
+        currentFrame.srcdoc = "superseded";
+        currentFrame.srcdoc = "replacement";
+    "#,
+    )
+    .expect("srcdoc replacement should queue");
     run_child_navigation_commit_and_host_load_for_test(
         &mut vm,
         "srcdoc replacement should commit before inspection",
@@ -2347,6 +2354,8 @@ async fn committed_srcdoc_navigation_uses_document_url_and_appends_history_entry
   return [
     doc.URL,
     doc.baseURI,
+    doc.body.textContent,
+    history.length - previousLength,
     frame.contentWindow.location.href,
     frame.contentWindow.navigation.entries().length,
     frame.contentWindow.navigation.entries()[0].url === __srcdocCommitHistorySource,
@@ -2356,7 +2365,7 @@ async fn committed_srcdoc_navigation_uses_document_url_and_appends_history_entry
 "#,
         )
         .expect("srcdoc replacement URL and history should evaluate"),
-        "about:srcdoc|https://srcdoc-commit-history.test/path/page.html|about:srcdoc|2|true|about:srcdoc"
+        "about:srcdoc|https://srcdoc-commit-history.test/path/page.html|replacement|1|about:srcdoc|2|true|about:srcdoc"
     );
 
     vm.eval(r#"document.getElementById("srcdoc-commit-history").removeAttribute("srcdoc")"#)
@@ -2384,6 +2393,32 @@ async fn committed_srcdoc_navigation_uses_document_url_and_appends_history_entry
         )
         .expect("restored blob document should remain same-origin"),
         "true|true|blob:|source"
+    );
+
+    vm.eval(
+        r#"
+        globalThis.beforeRemoval = history.length;
+        const outgoing = currentFrame.contentWindow;
+        outgoing.addEventListener("pagehide", () => {
+            outgoing.history.pushState(43, "");
+            globalThis.pushedKey = outgoing.navigation.currentEntry.key;
+        });
+        currentFrame.removeAttribute("src");
+    "#,
+    )
+    .unwrap();
+    run_child_navigation_commit_and_host_load_for_test(&mut vm, "blank after src removal").await;
+    assert_eq!(
+        vm.eval(
+            r#"[
+            currentFrame.contentWindow.location.href,
+            currentFrame.contentWindow.history.state === null,
+            history.length - beforeRemoval,
+            currentFrame.contentWindow.navigation.entries().at(-2).key === pushedKey
+        ].join("|")"#
+        )
+        .unwrap(),
+        "about:blank|true|2|true"
     );
 }
 #[tokio::test]

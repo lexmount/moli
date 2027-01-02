@@ -334,6 +334,7 @@ impl ScriptVm {
                 name: snapshot.name,
                 owner_element_id: snapshot.owner_element_id,
                 url: snapshot.url,
+                unreachable_url: snapshot.unreachable_url,
                 content_type: snapshot.content_type,
                 storage_key: snapshot.storage_key,
                 security_origin_inherited: snapshot.security_origin_inherited,
@@ -498,6 +499,11 @@ impl ScriptVm {
     /// consume it once, freeze its source Document and command cause, and stop
     /// relying on protocol to pull mutable Page state in a later turn.
     pub(crate) fn publish_pending_document_location_navigation(&mut self) -> anyhow::Result<bool> {
+        use crate::runtime::{
+            RendererDocumentSourcedTopLevelLocationNavigation, RendererOwnerAction,
+            RendererPendingTopLevelHistoryTraversal,
+        };
+
         let Some(pending) = self.take_pending_document_location_navigation() else {
             return Ok(false);
         };
@@ -507,17 +513,32 @@ impl ScriptVm {
             )
         })?;
         let runtime_command_cause = pending.runtime_command_cause;
-        let history_mutation = match pending.entry_seed.as_ref() {
-            Some(seed) if seed.session_history.commit == SessionHistoryCommit::Replace => {
-                NavigationHistoryMutation::Replace
-            }
-            Some(_) => NavigationHistoryMutation::Push,
-            None => pending
-                .history_mutation
-                .unwrap_or(NavigationHistoryMutation::Push),
-        };
-        let action = crate::runtime::RendererOwnerAction::TopLevelLocationNavigation(
-            crate::runtime::RendererDocumentSourcedTopLevelLocationNavigation::
+        let history = pending
+            .entry_seed
+            .as_ref()
+            .map(|seed| &seed.session_history);
+        let action = if let Some(history) = history
+            && matches!(history.commit, SessionHistoryCommit::Traverse(_))
+        {
+            // The browser cursor can move before this action is admitted.
+            // Keep the step selected by the Navigation API through handoff.
+            let Some(step) = history.target_step else {
+                return Ok(false);
+            };
+            RendererOwnerAction::TopLevelHistoryTraversal(
+                RendererPendingTopLevelHistoryTraversal::Step(step),
+            )
+        } else {
+            let history_mutation = match history.map(|history| history.commit) {
+                Some(SessionHistoryCommit::Replace | SessionHistoryCommit::Reload(_)) => {
+                    NavigationHistoryMutation::Replace
+                }
+                Some(_) => NavigationHistoryMutation::Push,
+                None => pending
+                    .history_mutation
+                    .unwrap_or(NavigationHistoryMutation::Push),
+            };
+            let request = RendererDocumentSourcedTopLevelLocationNavigation::
                 new_with_request_and_runtime_command_cause(
                     source_document,
                     pending.url.to_string(),
@@ -532,8 +553,9 @@ impl ScriptVm {
                 .with_navigation_source(
                     pending.navigation_initiator,
                     pending.initial_document_environment,
-                ),
-        );
+                );
+            RendererOwnerAction::TopLevelLocationNavigation(request)
+        };
         anyhow::ensure!(
             self._context_host
                 .borrow()
@@ -755,33 +777,17 @@ impl ScriptVm {
         });
     }
 
-    pub(crate) fn capture_inherited_history_for_browser_commit(
+    pub(crate) fn capture_history_for_browser_commit(
         &mut self,
-        url: &url::Url,
-        position: moli_session_history::SessionHistoryPosition,
+        commit: crate::context_bootstrap::BrowserHistoryCommit<'_>,
     ) -> Result<Option<crate::native_bridge::NavigationHistoryEntrySeed>> {
         if let Some(pending) = self.main_world.pending() {
-            // No author realm has mutated History. Preserve the native seed
-            // without materializing the outgoing Window during commit.
-            return Ok(pending.history_entry.as_ref().and_then(|seed| {
-                crate::context_bootstrap::inherited_history_seed_for_browser_commit(
-                    seed.entries.clone(),
-                    seed.current_index,
-                    seed.entries
-                        .iter()
-                        .find(|entry| entry.history_index == seed.current_index)
-                        .map_or(0, |entry| entry.index),
-                    url,
-                    position,
-                )
-            }));
+            return Ok(commit.capture_pending(
+                pending.history_entry.as_ref(),
+                &self._context_host.borrow(),
+                pending.history_position,
+            ));
         }
-        self.with_default_context_scope(|scope, _| {
-            Ok(
-                crate::context_bootstrap::capture_inherited_history_for_browser_commit(
-                    scope, url, position,
-                ),
-            )
-        })
+        self.with_default_context_scope(|scope, _| Ok(commit.capture_window(scope)))
     }
 }

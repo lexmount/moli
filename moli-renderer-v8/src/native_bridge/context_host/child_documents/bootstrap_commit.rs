@@ -1,4 +1,5 @@
 use super::super::{ChildBrowsingContextBootstrap, ChildBrowsingContextSnapshot, PageScriptHost};
+use super::snapshots::LocalChildNavigationAbort;
 use super::{ChildDocumentCommitResult, ChildDocumentNavigationInitiator};
 use crate::{
     document_runtime::DomHandle,
@@ -25,11 +26,11 @@ impl PageScriptHost {
             || self
                 .child_browsing_contexts
                 .get(&handle)
-                .and_then(|entry| entry.navigation_entry_seed().session_history.admitted_entry)
+                .and_then(|entry| entry.session_history_seed().admitted_entry.as_ref())
                 .is_some_and(|entry| {
                     !self
                         .session_histories
-                        .entry_is_current(super::super::OwnerDispatchScope::Child(handle), &entry)
+                        .entry_is_current(super::super::OwnerDispatchScope::Child(handle), entry)
                 })
         {
             self.clear_child_browsing_context_pending_navigation(handle);
@@ -53,13 +54,34 @@ impl PageScriptHost {
                 self.dispatch_frame_navigation_csp_violation_event_best_effort(
                     scope, handle, &violation,
                 );
-                self.cancel_child_document_navigation_after_csp_block(handle, navigation_load);
+                self.retain_child_document_after_navigation(handle, navigation_load);
                 return Some(ChildDocumentCommitResult::ready(None));
             }
         }
         self.cancel_child_meta_refresh_navigation(handle);
-        let cached_snapshot =
-            self.materialize_local_child_snapshot_for_bootstrap(handle, &bootstrap);
+        let mut cached_snapshot =
+            match self.materialize_local_child_snapshot_for_bootstrap(handle, &bootstrap) {
+                Ok(snapshot) => snapshot,
+                Err(outcome) => {
+                    if let LocalChildNavigationAbort::Download(response) = outcome
+                        && self
+                            .child_navigation_download_policy(handle, initiator)
+                            .allows_response(&self.inherited_child_policy_container(handle))
+                    {
+                        self.record_pending_download_activation(
+                            crate::runtime::RendererPendingDownloadActivation::new(
+                                response.final_url.clone(),
+                                self.child_browsing_context_frame_id_by_owner_node_id(handle),
+                                None,
+                                Some(*response),
+                            ),
+                        );
+                    }
+                    self.retain_child_document_after_navigation(handle, navigation_load);
+                    self.sync_existing_child_browsing_context_window_state(scope, handle);
+                    return Some(ChildDocumentCommitResult::ready(None));
+                }
+            };
         let requires_async_load = cached_snapshot.is_none()
             && self.child_document_bootstrap_requires_async_load(&bootstrap);
         let owner_credentialless = self
@@ -73,7 +95,7 @@ impl PageScriptHost {
 
         self.clear_pending_child_document_loads_for_handle(handle);
 
-        if requires_async_load {
+        let local_sandbox = if requires_async_load {
             if self
                 .start_child_document_load(handle, bootstrap.clone(), navigation_load, initiator)
                 .is_some()
@@ -86,70 +108,34 @@ impl PageScriptHost {
                 url = %url,
                 "child document load could not start"
             );
-            let snapshot = ChildBrowsingContextSnapshot::html(
+            cached_snapshot = Some(ChildBrowsingContextSnapshot::html(
                 url,
                 "<!DOCTYPE html><html><head></head><body></body></html>".to_owned(),
-            );
-            let window_commit_preflight =
-                self.capture_child_document_window_commit_preflight(handle);
-            self.dispatch_child_browsing_context_unload_lifecycle_if_needed(scope, handle);
-            if !self
-                .child_document_window_commit_preflight_is_current(handle, &window_commit_preflight)
-            {
-                let _ = self
-                    .finish_child_frame_navigation_without_load_dispatch(handle, navigation_load);
-                return Some(ChildDocumentCommitResult::ready(None));
-            }
-            let sandbox = self.child_browsing_context_sandbox_policy_from_owner(handle);
-            let permissions_policy = self.child_browsing_context_permissions_policy_for_document(
-                handle,
-                &bootstrap,
-                sandbox,
-                &snapshot.policy_container.permissions_policy,
-            );
-            {
-                let entry = self.child_browsing_contexts.get_mut(&handle)?;
-                entry.set_document_permissions_policy(permissions_policy);
-                entry.commit_child_document_after_failed_async_start(
-                    bootstrap,
-                    &snapshot,
-                    sandbox,
-                    document_credentialless,
-                    credentialless_storage_nonce,
-                );
-            }
-            let snapshot =
-                self.cache_child_snapshot_with_current_document_policy(handle, snapshot)?;
-            let loader_id = self.allocate_child_document_loader_id();
-            let window_commit = self.plan_child_document_window_commit(
-                handle,
-                &snapshot,
-                window_commit_preflight,
-                creation_kind,
-                Some(loader_id),
-            );
-            let install = self.install_child_browsing_context_current_document_from_snapshot(
-                scope,
-                handle,
-                &snapshot,
-                window_commit,
-                false,
-                None,
-            )?;
-            self.register_or_update_service_worker_child_client(handle);
-            self.complete_pending_service_worker_child_client_navigation(handle);
-            return Some(ChildDocumentCommitResult::from_install(install));
-        }
+            ));
+            None
+        } else {
+            // Preserve the local Document's sandbox selected before unload.
+            Some(self.child_browsing_context_sandbox_policy_from_owner(handle))
+        };
 
-        let sandbox = self.child_browsing_context_sandbox_policy_from_owner(handle);
+        // As with an asynchronous response, keep the operation across pagehide.
+        // Its activation source is read from the live entry after dispatch.
+        let operation = self
+            .child_browsing_contexts
+            .get(&handle)?
+            .session_history_seed()
+            .clone();
         let window_commit_preflight = self.capture_child_document_window_commit_preflight(handle);
         self.dispatch_child_browsing_context_unload_lifecycle_if_needed(scope, handle);
         if !self.child_document_window_commit_preflight_is_current(handle, &window_commit_preflight)
+            || self.current_child_navigation_load(handle) != Some(navigation_load)
         {
             let _ =
                 self.finish_child_frame_navigation_without_load_dispatch(handle, navigation_load);
             return Some(ChildDocumentCommitResult::ready(None));
         }
+        let sandbox = local_sandbox
+            .unwrap_or_else(|| self.child_browsing_context_sandbox_policy_from_owner(handle));
         let permissions_policy = self.child_browsing_context_permissions_policy_for_document(
             handle,
             &bootstrap,
@@ -165,6 +151,7 @@ impl PageScriptHost {
             entry.commit_new_child_document(
                 bootstrap,
                 cached_snapshot.as_ref(),
+                Some(&operation),
                 sandbox,
                 document_credentialless,
                 credentialless_storage_nonce,
@@ -214,7 +201,7 @@ impl PageScriptHost {
         Some(snapshot)
     }
 
-    fn cancel_child_document_navigation_after_csp_block(
+    fn retain_child_document_after_navigation(
         &mut self,
         handle: DomHandle,
         navigation_load: FrameDocumentNavigationLoadBinding,

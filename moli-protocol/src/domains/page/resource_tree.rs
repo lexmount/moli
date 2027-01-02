@@ -252,6 +252,9 @@ pub(super) fn build_child_frame_tree_payload(
         "gatedAPIFeatures": [],
     });
     let mut payload = json!({ "frame": frame_payload });
+    if let Some(unreachable_url) = &frame.unreachable_url {
+        payload["frame"]["unreachableUrl"] = json!(unreachable_url);
+    }
     if !frame.child_frames.is_empty() {
         payload["childFrames"] = Value::Array(
             frame
@@ -284,7 +287,7 @@ pub(crate) fn child_frame_security_identity(
     let security_origin = parsed_url
         .as_ref()
         .map(|url| {
-            if url.scheme() == "about" {
+            if url.scheme() == "about" || url.as_str() == NETWORK_ERROR_PAGE_URL {
                 "://".to_owned()
             } else {
                 moli_url::origin_ascii_serialization(url)

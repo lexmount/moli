@@ -382,7 +382,7 @@ const child = document.getElementById("history-stale-child").contentWindow;
 child.addEventListener("popstate", () => {
   parent.__retiredChildHistoryEvents += 1;
 });
-child.history.pushState(null, "", "#queued");
+child.history.pushState(null, "", "about:blank#queued");
 child.history.back();
 document.getElementById("history-stale-child").remove();
 "retired"

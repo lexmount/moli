@@ -1723,6 +1723,8 @@ async fn child_frame_activity_projects_sandboxed_about_blank_from_document_url()
             loader_id: Some("LID-CHILD-1".to_owned()),
             name: Some("sandboxed-blank".to_owned()),
             url: "about:blank".to_owned(),
+            unreachable_url: None,
+            content_type: "text/html".into(),
             document_open_replacement: false,
             security_origin_inherited: true,
             security_origin_opaque: true,
@@ -1834,6 +1836,7 @@ async fn unattached_child_frame_activity_uses_captured_owner_for_network_and_lif
                 .expect("valid context-scoped collector");
         }
         let network = ChildFrameDocumentNetworkSnapshot {
+            loading_failure: None,
             request_url: "https://example.test/child".into(),
             request_method: "GET".into(),
             request_headers: Vec::new(),
@@ -1877,6 +1880,8 @@ async fn unattached_child_frame_activity_uses_captured_owner_for_network_and_lif
                 loader_id: Some("LID-background".into()),
                 name: None,
                 url: "https://example.test/child".into(),
+                unreachable_url: None,
+                content_type: "text/html".into(),
                 document_open_replacement: false,
                 security_origin_inherited: false,
                 security_origin_opaque: false,
@@ -1979,6 +1984,7 @@ async fn child_frame_activity_emits_document_network_events_before_load_completi
     bind_renderer_document_for_test(&mut conn, "SID-1", "TID-1", source_document);
     let mut background_events = Vec::new();
     let network = ChildFrameDocumentNetworkSnapshot {
+        loading_failure: None,
         request_url: "https://example.test/child".to_owned(),
         request_method: "GET".to_owned(),
         request_headers: vec![("Accept".to_owned(), "text/html".to_owned())],
@@ -2140,6 +2146,7 @@ async fn stale_child_document_response_emits_network_without_navigation_or_lifec
             parent_frame_id: Some("TID-1".to_owned()),
             loader_id: "LID-RETIRED-CHILD".to_owned(),
             snapshot: ChildFrameDocumentNetworkSnapshot {
+                loading_failure: None,
                 request_url: "https://example.test/retired-child".to_owned(),
                 request_method: "GET".to_owned(),
                 request_headers: Vec::new(),
@@ -2248,6 +2255,7 @@ async fn child_document_network_without_body_records_known_no_data() {
     conn.install_browser_context_fixture_for_test(bc);
     assert!(conn.enable_network_listener_for_session_owner(Some("SID-1")));
     let snapshot = ChildFrameDocumentNetworkSnapshot {
+        loading_failure: None,
         request_url: "https://example.test/legacy-child".to_owned(),
         request_method: "GET".to_owned(),
         request_headers: Vec::new(),
@@ -2533,6 +2541,7 @@ async fn prepared_child_frame_activity_keeps_implicit_owner_after_foreground_cha
             parent_frame_id: Some("TID-1".into()),
             loader_id: loader_id.into(),
             snapshot: ChildFrameDocumentNetworkSnapshot {
+                loading_failure: None,
                 request_url: "https://example.test/child".into(),
                 request_method: "GET".into(),
                 request_headers: Vec::new(),
@@ -3039,7 +3048,8 @@ fn emit_committed_history_and_navigation_for_test(
                     position: moli_session_history::SessionHistoryPosition::INITIAL,
                     update: moli_page_types::SessionHistoryUpdateKind::Push,
                     root_url: navigation.clone().into_navigation().url,
-                    root_entry_steps: vec![0],
+                    context: moli_session_history::SessionHistoryContextId::ROOT,
+                    step: moli_session_history::SessionHistoryStepId::from_raw(1),
                 },
             );
         }
@@ -3473,9 +3483,19 @@ async fn initial_document_navigation_new_request_releases_older_wait_before_adop
 
 #[tokio::test(flavor = "multi_thread")]
 async fn initial_document_navigation_noop_history_preserves_accepted_location() {
+    use moli_core::page::RendererPendingTopLevelHistoryTraversal::{Offset, Step};
+
     // Delta zero here is an internal Noop traversal, not history.go(0),
     // which the renderer represents as a Location reload instead.
-    for delta in [i64::MIN, -999, 0, 999, i64::MAX] {
+    let missing = moli_session_history::JointSessionHistory::default().current_step();
+    for traversal in [
+        Offset(i64::MIN),
+        Offset(-999),
+        Offset(0),
+        Offset(999),
+        Offset(i64::MAX),
+        Step(missing),
+    ] {
         let (mut ctx, owner) = initial_document_navigation_context_for_test();
         let pending = ctx.with_fixture(|conn| {
             conn.start_initial_document_page_ensure_for_owner(&owner)
@@ -3499,15 +3519,12 @@ async fn initial_document_navigation_noop_history_preserves_accepted_location() 
                     .unwrap();
                 super::PreparedRendererNavigation::prepare_owner_action(
                     conn,
-                    crate::conn::TopLevelNavigationOwnerAction::history(
-                        page,
-                        moli_core::page::RendererPendingTopLevelHistoryTraversal { delta },
-                    ),
+                    crate::conn::TopLevelNavigationOwnerAction::history(page, traversal),
                 )
             });
             assert!(
                 futures_util::poll!(&mut running).is_pending(),
-                "Noop history delta {delta} must not cancel the accepted Location navigation"
+                "Noop history traversal {traversal:?} must not cancel the accepted Location navigation"
             );
             let mut installer = crate::conn::ProtocolWorkflowDriver::new(ctx.handle());
             ctx.drive_owned_wait(completed.install_using(&mut installer))
@@ -3573,7 +3590,7 @@ async fn initial_document_navigation_valid_history_supersedes_older_admission() 
                 conn,
                 crate::conn::TopLevelNavigationOwnerAction::history(
                     page,
-                    moli_core::page::RendererPendingTopLevelHistoryTraversal { delta: -1 },
+                    moli_core::page::RendererPendingTopLevelHistoryTraversal::Offset(-1),
                 ),
             )
             .expect("a traversal with an existing destination must remain admissible")
@@ -3819,7 +3836,20 @@ async fn initial_document_navigation_only_committed_root_traversal_supersedes() 
                 } else {
                     entry_url
                 };
-                state.record_loaded_page_navigation_history((entry_url.to_owned(), String::new()));
+                if index == 1 && root_steps.len() == 2 {
+                    assert!(state.navigation_history.apply_session_history_update(
+                        entry_url.to_owned(),
+                        String::new(),
+                        SessionHistoryUpdateKind::Push,
+                        moli_session_history::SessionHistoryContextId::allocate(),
+                        Some(moli_session_history::SessionHistoryStepId::from_raw(2)),
+                    ));
+                } else {
+                    state.record_loaded_page_navigation_history((
+                        entry_url.to_owned(),
+                        String::new(),
+                    ));
+                }
             }
             let page = conn
                 .pending_target_page_residence_identity_for_owner(&owner)
@@ -3843,7 +3873,8 @@ async fn initial_document_navigation_only_committed_root_traversal_supersedes() 
                         .unwrap(),
                     update: update.clone(),
                     root_url: url.to_owned(),
-                    root_entry_steps: root_steps.to_vec(),
+                    context: moli_session_history::SessionHistoryContextId::ROOT,
+                    step: moli_session_history::SessionHistoryStepId::from_raw(index as u64 + 1),
                 },
             );
             assert_eq!(conn.browser_context.as_ref().unwrap().visible_url(), url);

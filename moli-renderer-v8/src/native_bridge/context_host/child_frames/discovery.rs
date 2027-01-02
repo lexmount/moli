@@ -81,6 +81,14 @@ impl PageScriptHost {
         let common_identity = attribute_name.eq_ignore_ascii_case("name")
             || attribute_name.eq_ignore_ascii_case("id");
         match kind {
+            // src remains reflected, but only becomes a navigation target
+            // when srcdoc is removed.
+            ChildFrameOwnerElementKind::Iframe
+                if attribute_name.eq_ignore_ascii_case("src")
+                    && self.dom_host().has_attribute(handle, "srcdoc") =>
+            {
+                false
+            }
             ChildFrameOwnerElementKind::Iframe | ChildFrameOwnerElementKind::Frame => {
                 self.child_browsing_contexts.contains_key(&handle)
                     && (common_identity
@@ -94,15 +102,6 @@ impl PageScriptHost {
                     || attribute_name.eq_ignore_ascii_case("type")
             }
         }
-    }
-
-    pub(crate) fn frame_owner_navigation_attribute_matches(
-        &self,
-        handle: DomHandle,
-        attribute_name: &str,
-    ) -> bool {
-        self.child_frame_owner_element_kind(handle)
-            .is_some_and(|kind| attribute_name.eq_ignore_ascii_case(kind.navigation_attribute()))
     }
 
     pub(super) fn child_frame_loading_disabled_for_document(&self, handle: DomHandle) -> bool {

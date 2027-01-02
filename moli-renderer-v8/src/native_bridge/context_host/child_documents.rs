@@ -30,7 +30,6 @@ pub(crate) use loads::{
     ChildDocumentFetch, ChildDocumentLoadApplication, ChildDocumentLoadBodyActivity,
 };
 pub(in crate::native_bridge::context_host) use parser_store::ChildDocumentParserStore;
-pub(in crate::native_bridge::context_host) use snapshots::child_document_content_type_from_headers;
 
 fn configure_child_document_navigation_request(
     request: moli_fetch::Request,
@@ -61,7 +60,7 @@ fn configure_child_document_navigation_request(
 
 #[derive(Debug, Clone)]
 pub(super) struct PendingChildDocumentNavigation {
-    pub(super) admitted_history_entry: Option<moli_session_history::SessionHistoryEntry>,
+    pub(super) session_history: moli_page_types::SessionHistorySeed,
     pub(super) target: ChildDocumentNavigationFetchTarget,
     pub(super) target_url: Url,
     pub(super) resource_loader: crate::network::navigation::NavigationResourceLoader,

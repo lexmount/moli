@@ -492,7 +492,7 @@ async fn stale_initial_document_page_build_does_not_overwrite_committed_page() {
         secure_context_type: "InsecureScheme".to_owned(),
         document_referrer: None,
         timestamp: 0.0,
-        session_history_position: None,
+        browser_history: None,
         browsing_context_group: None,
     };
     ctx.with_fixture(|conn| {

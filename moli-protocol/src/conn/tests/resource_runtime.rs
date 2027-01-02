@@ -3877,6 +3877,84 @@ async fn streaming_navigation_collect_transition_preserves_redirect_cookie_and_b
 }
 
 #[tokio::test]
+async fn redirected_error_documents_report_the_last_failed_url() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = axum::Router::new()
+        .route(
+            "/start/{path}",
+            axum::routing::get(
+                |axum::extract::Path(path): axum::extract::Path<String>| async move {
+                    axum::response::Redirect::temporary(&format!("/{path}"))
+                },
+            ),
+        )
+        .route(
+            "/empty",
+            axum::routing::get(|| async {
+                (axum::http::StatusCode::NOT_FOUND, axum::response::Html(""))
+            }),
+        )
+        .route(
+            "/file",
+            axum::routing::get(|| async {
+                (
+                    axum::http::StatusCode::NOT_FOUND,
+                    [("content-disposition", "attachment")],
+                    "missing",
+                )
+            }),
+        );
+    let server = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    for path in ["empty", "file"] {
+        let mut conn = CdpConnection::new();
+        let outcome = conn
+            .load_navigation_request_via_runtime_async(
+                "GET",
+                &format!("http://{addr}/start/{path}"),
+                None,
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        let navigation = commit_navigation_outcome_for_test(&mut conn, outcome).await;
+        assert_eq!(navigation.response_status, 404);
+        let error = navigation.document_progress.as_ref().unwrap_err();
+        let events = error
+            .pending_response
+            .as_ref()
+            .expect("original HTTP response");
+        assert_eq!(events.response_status, 404);
+        assert_eq!(events.redirect_chain.len(), 1);
+        assert_eq!(navigation.response_headers.fields, events.response_headers);
+        let failed_url = error.unreachable_url();
+        assert_eq!(failed_url.as_str(), format!("http://{addr}/{path}"));
+        assert_eq!(&navigation.requested_url, failed_url);
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn html_data_navigation_uses_the_declared_document_encoding() {
+    for (charset, encoded, expected) in [
+        ("windows-1252", "caf%E9", "café"),
+        ("shift_jis", "%82%A0", "あ"),
+    ] {
+        let url = format!("data:text/html;charset={charset},%3Cp%3E{encoded}%3C/p%3E");
+        let mut conn = CdpConnection::new();
+        let mut page = conn.load_page_via_runtime_async(&url).await.unwrap();
+        assert_eq!(
+            page.evaluate_runtime_expression_async("document.querySelector('p').textContent")
+                .await
+                .unwrap()["value"],
+            expected
+        );
+    }
+}
+
+#[tokio::test]
 async fn data_image_navigation_loads_from_synthetic_response_without_curl() {
     let data_url = "data:image/png;base64,AP9h";
     let request_headers = vec![("accept".to_owned(), "image/png".to_owned())];
@@ -3902,8 +3980,18 @@ async fn data_image_navigation_loads_from_synthetic_response_without_curl() {
     );
     assert_eq!(navigation.response_status, 200);
     assert_eq!(
-        navigation.response_headers,
+        navigation.response_headers.fields,
         vec![("Content-Type".to_owned(), b"image/png".to_vec())]
+    );
+    assert_eq!(
+        navigation
+            .document_progress
+            .as_ref()
+            .unwrap()
+            .body()
+            .materialize_bytes()
+            .unwrap(),
+        [0x00, 0xff, b'a'],
     );
     assert!(navigation.pending_download.is_none());
 

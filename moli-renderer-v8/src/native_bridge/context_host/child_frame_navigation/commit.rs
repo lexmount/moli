@@ -330,7 +330,7 @@ impl PageScriptHost {
                 .node(handle)
                 .is_some_and(|node| node.flags().parser_created());
         if let Some(entry) = self.child_browsing_contexts.get_mut(&handle) {
-            if is_attribute_about_blank_noop {
+            if is_attribute_about_blank_noop && is_initial_about_blank_commit {
                 entry.clear_navigation_activation();
             } else if is_javascript_attribute_target {
                 entry.apply_javascript_url_navigation_to_entry_seed();
@@ -338,7 +338,12 @@ impl PageScriptHost {
                 entry.apply_initial_attribute_target_navigation_entry(&url);
             } else if is_initial_attribute_target_seed {
                 entry.mark_initial_attribute_target_navigation_activation();
-            } else {
+            } else if matches!(
+                entry.session_history_seed().commit,
+                moli_page_types::SessionHistoryCommit::Attach
+            ) {
+                // A changed attribute already selected Push or Replace during
+                // refresh. Only an initial seed lacks a navigation operation.
                 entry.replace_navigation_in_entry_seed(&url);
             }
         }
@@ -395,8 +400,13 @@ impl PageScriptHost {
         handle: DomHandle,
         navigation_load: crate::frame_owner_model::FrameDocumentNavigationLoadBinding,
     ) -> Option<ChildDocumentCommitResult> {
-        let entry_snapshot = self.child_browsing_contexts.get(&handle).cloned()?;
-        let pending_bootstrap = entry_snapshot.pending_live_navigation()?;
+        let entry = self.child_browsing_contexts.get(&handle)?;
+        let pending_bootstrap = entry.pending_live_navigation()?;
+        let download_policy = entry.pending_download_policy;
+        let reload = matches!(
+            entry.session_history_seed().commit,
+            moli_page_types::SessionHistoryCommit::Reload(_)
+        );
         if self.current_child_navigation_load(handle) != Some(navigation_load) {
             tracing::debug!(
                 ?handle,
@@ -425,11 +435,17 @@ impl PageScriptHost {
             handle,
             pending_bootstrap,
             navigation_load,
-            ChildDocumentNavigationInitiator::BrowsingContext(
-                entry_snapshot.pending_download_policy,
-            ),
+            ChildDocumentNavigationInitiator::BrowsingContext(download_policy),
         );
-        self.sync_existing_child_browsing_context_window_state(scope, handle);
+        // Reload has no provisional history change to display. Reinstalling
+        // the outgoing view here would replace its live JS objects.
+        if !reload
+            || commit_result
+                .as_ref()
+                .is_none_or(|result| result.state != ChildDocumentCommitState::Pending)
+        {
+            self.sync_existing_child_browsing_context_window_state(scope, handle);
+        }
         commit_result
     }
 
@@ -707,6 +723,7 @@ impl PageScriptHost {
             entry.commit_new_child_document(
                 ChildBrowsingContextBootstrap::Url(url),
                 Some(&snapshot),
+                None,
                 sandbox,
                 document_credentialless,
                 credentialless_storage_nonce,

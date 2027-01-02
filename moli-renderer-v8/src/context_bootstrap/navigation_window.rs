@@ -147,6 +147,7 @@ pub(super) fn window_task_target_for_runtime_owner<'s>(
 #[derive(Clone, Copy)]
 pub(super) enum NavigationDocument {
     Top,
+    LightweightPopup(u64),
     Child(crate::document_runtime::DomHandle),
     Inactive,
 }
@@ -160,11 +161,11 @@ impl NavigationDocument {
         match runtime_window_dispatch_scope(scope, owner) {
             Some(OwnerDispatchScope::Top) => Self::Top,
             Some(OwnerDispatchScope::Child(handle)) => Self::Child(handle),
-            Some(OwnerDispatchScope::LightweightPopup(_)) => {
+            Some(OwnerDispatchScope::LightweightPopup(id)) => {
                 // A popup marker takes precedence in the dispatch scope. Retain
                 // the explicit child marker fallback used by navigation.
                 child_browsing_context_handle_for_runtime_owner(scope, owner)
-                    .map_or(Self::Inactive, Self::Child)
+                    .map_or(Self::LightweightPopup(id), Self::Child)
             }
             None if owner.strict_equals(scope.get_current_context().global(scope).into()) => {
                 Self::Top
@@ -176,6 +177,8 @@ impl NavigationDocument {
     pub(super) fn is_active(self, scope: &mut v8::PinScope<'_, '_>) -> bool {
         match self {
             Self::Top => true,
+            Self::LightweightPopup(id) => context_host_ptr_from_global_bridge(scope)
+                .is_some_and(|host| unsafe { &*host }.lightweight_popup_is_open(id)),
             Self::Child(handle) => context_host_ptr_from_global_bridge(scope)
                 .is_some_and(|host| unsafe { &*host }.child_browsing_context_is_live(handle)),
             Self::Inactive => false,
@@ -183,9 +186,15 @@ impl NavigationDocument {
     }
 
     fn is_initial_empty(self, scope: &mut v8::PinScope<'_, '_>) -> bool {
-        matches!(self, Self::Top)
-            && context_host_ptr_from_global_bridge(scope)
-                .is_some_and(|host| unsafe { &*host }.main_document_is_initial_empty())
+        let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
+            return false;
+        };
+        let host = unsafe { &*host_ptr };
+        match self {
+            Self::Top => host.main_document_is_initial_empty(),
+            Self::LightweightPopup(id) => host.lightweight_popup_document_is_initial_empty(id),
+            Self::Child(_) | Self::Inactive => false,
+        }
     }
 
     fn has_opaque_origin(self, scope: &mut v8::PinScope<'_, '_>) -> bool {
@@ -195,6 +204,7 @@ impl NavigationDocument {
         let host = unsafe { &*host_ptr };
         match self {
             Self::Top => top_level_navigation_document_has_opaque_origin(host.document_url()),
+            Self::LightweightPopup(id) => host.lightweight_popup_has_opaque_origin(id),
             Self::Child(handle) => host.child_browsing_context_has_opaque_origin(handle),
             Self::Inactive => false,
         }
@@ -277,6 +287,9 @@ pub(super) fn navigation_document_base_url<'s>(
         return url::Url::parse(fallback_href).ok();
     };
     let host = unsafe { &*host_ptr };
+    if let Some(popup_id) = crate::native_bridge::lightweight_popup_id_from_window(scope, owner) {
+        return host.lightweight_popup_request_base_url(scope, popup_id);
+    }
     if runtime_window_is_global(scope, owner) {
         return Some(
             host.dom_host()

@@ -387,7 +387,7 @@ impl PageScriptHost {
         self.child_browsing_context_host_for_document_handle(document_handle)
             .and_then(|child_handle| self.child_browsing_contexts.get(&child_handle))
             .and_then(|entry| entry.cached_snapshot_ref())
-            .map(|snapshot| snapshot.character_set.as_str())
+            .map(|snapshot| snapshot.document.encoding)
     }
 
     pub(crate) fn child_browsing_context_referrer_for_document_handle(

@@ -26,9 +26,9 @@ use url::Url;
 use crate::automation::{DevToolsRequestFailure, NetworkRequestBody};
 use crate::conn::{
     BackgroundEventSender, BackgroundProtocolEvent, CapturedBody, CdpConnection, CommandOwnerScope,
-    CommittedNavigationPage, CompletedDownloadBodyArtifact, DownloadNavigation, LoadedNavigation,
-    NavigationDispatchState, NavigationLoadOutcome, NavigationRequestBlocked, NoContentNavigation,
-    TargetRuntimeSlot,
+    CommittedNavigationPage, CompletedDownloadBody, CompletedDownloadBodyArtifact,
+    DownloadNavigation, LoadedNavigation, NavigationDispatchState, NavigationLoadOutcome,
+    NavigationRequestBlocked, NoContentNavigation, TargetRuntimeSlot,
 };
 
 #[cfg(test)]
@@ -45,7 +45,7 @@ pub(crate) struct MaterializedLoadedDocumentProgress {
     pub(crate) pending_download: Option<RendererPendingDownloadActivation>,
     pub(crate) page_creation_artifacts: RendererPageCreationArtifacts,
     pub(crate) final_url: Url,
-    pub(crate) response_headers: Vec<(String, Vec<u8>)>,
+    pub(crate) document_mime: Option<std::sync::Arc<moli_web_mime::MimeType>>,
     pub(crate) response_from_cache: bool,
     pub(crate) main_document_body: Option<CapturedBody>,
     pub(crate) initial_runtime_realms: Vec<RendererRuntimeRealmInfo>,
@@ -202,20 +202,14 @@ impl CompletedDocumentProgressTransfer {
 
 #[derive(Debug)]
 pub(crate) struct CompletedDownloadProgressTransfer {
-    body: CompletedDownloadProgressBody,
+    body: CompletedDownloadBody,
     network_events: CompletedMainDocumentNetworkEvents,
-}
-
-#[derive(Debug)]
-enum CompletedDownloadProgressBody {
-    Buffered(Vec<u8>),
-    Streaming(Box<StreamingRawResponse>),
 }
 
 impl CompletedDownloadProgressTransfer {
     pub(crate) fn new(body: Vec<u8>, network_events: CompletedMainDocumentNetworkEvents) -> Self {
         Self {
-            body: CompletedDownloadProgressBody::Buffered(body),
+            body: CompletedDownloadBody::Buffered(body),
             network_events,
         }
     }
@@ -225,7 +219,7 @@ impl CompletedDownloadProgressTransfer {
         network_events: CompletedMainDocumentNetworkEvents,
     ) -> Self {
         Self {
-            body: CompletedDownloadProgressBody::Streaming(Box::new(response)),
+            body: CompletedDownloadBody::Streaming(Box::new(response)),
             network_events,
         }
     }
@@ -236,38 +230,31 @@ impl CompletedDownloadProgressTransfer {
         state: &NavigationDispatchState,
         final_url: &Url,
     ) -> (MainDocumentProgressGate, CompletedDownloadBodyArtifact) {
-        let response_headers = self.network_events.response_headers.clone();
+        // The transport head can predate a Fetch.continueResponse override.
+        let artifact = CompletedDownloadBodyArtifact {
+            status: self.network_events.response_status,
+            headers: self.network_events.response_headers.clone(),
+            body: self.body,
+        };
         let progress = CompletedDownloadBodyNetworkProgress {
-            encoded_data_length: completed_download_body_len_hint(&self.body, &response_headers),
+            encoded_data_length: artifact.encoded_data_length(),
             network_events: self.network_events,
         };
         let queue = completed_download_body_progress_queue(progress, conn, state, final_url);
-        let body = match self.body {
-            CompletedDownloadProgressBody::Buffered(body) => {
-                crate::conn::CompletedDownloadBody::Buffered(body)
-            }
-            CompletedDownloadProgressBody::Streaming(response) => {
-                crate::conn::CompletedDownloadBody::Streaming(response)
-            }
-        };
-        (
-            MainDocumentProgressGate::from_queue(queue),
-            CompletedDownloadBodyArtifact::from_body(body, response_headers),
-        )
+        (MainDocumentProgressGate::from_queue(queue), artifact)
     }
 }
 
-fn completed_download_body_len_hint(
-    body: &CompletedDownloadProgressBody,
-    response_headers: &[(String, Vec<u8>)],
-) -> usize {
-    match body {
-        CompletedDownloadProgressBody::Buffered(body) => body.len(),
-        CompletedDownloadProgressBody::Streaming(_) => response_headers
-            .iter()
-            .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
-            .and_then(|(_, value)| moli_fetch::decode_header_value(value).trim().parse().ok())
-            .unwrap_or_default(),
+impl CompletedDownloadBodyArtifact {
+    fn encoded_data_length(&self) -> usize {
+        if !moli_page_types::navigation::download_body_allowed(self.status) {
+            return 0;
+        }
+        self.body
+            .known_size()
+            .or_else(|| moli_core::download::content_length_from_headers(&self.headers))
+            .and_then(|length| usize::try_from(length).ok())
+            .unwrap_or_default()
     }
 }
 
@@ -302,12 +289,25 @@ pub(crate) fn failed_navigation_progress_gate(
 fn network_error_page_progress_gate(
     conn: &CdpConnection,
     state: &NavigationDispatchState,
-    error_text: &str,
+    error_page: &mut crate::conn::NetworkErrorPageNavigation,
 ) -> MainDocumentProgressGate {
-    let failure_event = observed_navigation_failure_event(conn, state, error_text);
+    let failure_event = observed_navigation_failure_event(conn, state, error_page.error_text());
     let finish_event = observed_navigation_finished_event(conn, state);
+    let mut batches = MainDocumentNavigationProgressEventBatches::default();
+    if let Some(events) = error_page.pending_response.take()
+        && failure_event.is_some()
+    {
+        let context = CompletedMainDocumentProgressContext::for_navigation(
+            conn,
+            state,
+            state.request_id.clone(),
+        );
+        batches.request_started = context.request_and_redirect_progress_events(&events);
+        batches.response_received =
+            context.response_received_progress_events(&events, error_page.unreachable_url(), 0);
+    }
     MainDocumentProgressGate::from_queue(MainDocumentProgressQueueHandle::from_source(
-        MainDocumentProgressSource::error_page(failure_event, finish_event),
+        MainDocumentProgressSource::error_page(batches, failure_event, finish_event),
     ))
 }
 
@@ -342,21 +342,27 @@ pub(crate) fn materialize_loaded_navigation_progress(
         initial_runtime_realms,
         renderer_output_predecessor,
         main_document_commit,
-        document_progress_transfer,
-        network_error_page,
+        document_progress,
         ..
     } = navigation;
-    let main_document_body = document_progress_transfer.captured_body();
-    let progress_gate = match network_error_page.as_ref() {
-        Some(error_page) => network_error_page_progress_gate(conn, state, error_page.error_text()),
-        None => document_progress_transfer.into_progress_gate(conn, state, &final_url),
+    let (main_document_body, progress_gate, network_error_page) = match document_progress {
+        Ok(transfer) => (
+            transfer.captured_body(),
+            transfer.into_progress_gate(conn, state, &final_url),
+            None,
+        ),
+        Err(mut error_page) => (
+            None,
+            network_error_page_progress_gate(conn, state, &mut error_page),
+            Some(error_page),
+        ),
     };
     MaterializedLoadedDocumentProgress {
         page: page.into(),
         pending_download,
         page_creation_artifacts,
         final_url,
-        response_headers,
+        document_mime: response_headers.mime,
         response_from_cache,
         main_document_body,
         initial_runtime_realms,
@@ -901,7 +907,7 @@ impl MainDocumentBodyProgressSource {
         conn: &CdpConnection,
         state: &NavigationDispatchState,
         final_url: Url,
-        response_headers: Vec<(String, Vec<u8>)>,
+        document_mime: Option<std::sync::Arc<moli_web_mime::MimeType>>,
         response_from_cache: bool,
         synthetic: bool,
         capture: StreamingMainDocumentCapture,
@@ -946,7 +952,7 @@ impl MainDocumentBodyProgressSource {
                 loader_id: state.loader_id.clone(),
                 request_id: state.request_id.clone(),
                 final_url,
-                response_headers,
+                document_mime,
                 response_from_cache,
                 synthetic,
                 target,
@@ -1038,7 +1044,7 @@ pub(super) struct StreamingMainDocumentProgress {
     loader_id: String,
     request_id: Option<String>,
     final_url: Url,
-    response_headers: Vec<(String, Vec<u8>)>,
+    document_mime: Option<std::sync::Arc<moli_web_mime::MimeType>>,
     response_from_cache: bool,
     synthetic: bool,
     target: Option<MainDocumentProgressEventTarget>,
@@ -1067,7 +1073,7 @@ impl StreamingMainDocumentProgress {
             self.frame_id,
             self.loader_id,
             self.final_url,
-            self.response_headers,
+            self.document_mime,
             self.response_from_cache,
             body,
         );
@@ -1535,12 +1541,10 @@ pub(crate) fn emit_child_document_navigation_network_background_events(
         has_extra_info,
         has_extra_info,
     ));
-    if !matches!(network.status, 204 | 205)
-        && moli_web_mime::response_headers_indicate_attachment_download(&network.response_headers)
-    {
+    if let Some(failure) = &network.loading_failure {
         output.emit_event(MainDocumentNavigationProgressEvent::LoadingFailed {
-            target,
-            error_text: moli_fetch::NET_ERR_ABORTED_ERROR_TEXT.to_owned(),
+            target: target.at_completion(),
+            error_text: failure.error_text().to_owned(),
         });
         return;
     }
@@ -1664,24 +1668,31 @@ pub(crate) fn fetch_navigation_network_progress(
     )
 }
 
+fn observed_navigation_completion_target(
+    conn: &CdpConnection,
+    state: &NavigationDispatchState,
+) -> Option<MainDocumentProgressEventTarget> {
+    let owner = state.protocol_scope();
+    if !main_document_network_observed(conn, &owner) {
+        return None;
+    }
+    Some(MainDocumentProgressEventTarget {
+        request_id: state.request_id.clone()?,
+        session_ids: conn.network_event_session_ids_for_owner(&owner),
+        post_limits: super::PostDataLimits::for_owner(conn, &owner).clone(),
+        loader_id: state.loader_id.clone(),
+        frame_id: state.frame_id.clone(),
+        timestamp: crate::conn::monotonic_timestamp_seconds(),
+    })
+}
+
 fn observed_navigation_failure_event(
     conn: &CdpConnection,
     state: &NavigationDispatchState,
     error_text: &str,
 ) -> Option<MainDocumentNavigationProgressEvent> {
-    if !main_document_network_observed(conn, &state.protocol_scope()) {
-        return None;
-    }
-    let request_id = state.request_id.clone()?;
     Some(MainDocumentNavigationProgressEvent::LoadingFailed {
-        target: MainDocumentProgressEventTarget {
-            session_ids: conn.network_event_session_ids_for_owner(&state.protocol_scope()),
-            post_limits: super::PostDataLimits::for_owner(conn, &state.protocol_scope()).clone(),
-            request_id,
-            loader_id: state.loader_id.clone(),
-            frame_id: state.frame_id.clone(),
-            timestamp: state.timestamp,
-        },
+        target: observed_navigation_completion_target(conn, state)?,
         error_text: error_text.to_owned(),
     })
 }
@@ -1690,19 +1701,8 @@ fn observed_navigation_finished_event(
     conn: &CdpConnection,
     state: &NavigationDispatchState,
 ) -> Option<MainDocumentNavigationProgressEvent> {
-    if !main_document_network_observed(conn, &state.protocol_scope()) {
-        return None;
-    }
-    let request_id = state.request_id.clone()?;
     Some(MainDocumentNavigationProgressEvent::LoadingFinished {
-        target: MainDocumentProgressEventTarget {
-            session_ids: conn.network_event_session_ids_for_owner(&state.protocol_scope()),
-            post_limits: super::PostDataLimits::for_owner(conn, &state.protocol_scope()).clone(),
-            request_id,
-            loader_id: state.loader_id.clone(),
-            frame_id: state.frame_id.clone(),
-            timestamp: state.timestamp,
-        },
+        target: observed_navigation_completion_target(conn, state)?,
         lengths: BodyLengths::new(0, false),
     })
 }
@@ -1900,6 +1900,7 @@ impl CompletedMainDocumentProgressContext {
     }
 }
 
+#[derive(Default)]
 struct MainDocumentNavigationProgressEventBatches {
     request_started: Vec<MainDocumentNavigationProgressEvent>,
     response_received: Vec<MainDocumentNavigationProgressEvent>,

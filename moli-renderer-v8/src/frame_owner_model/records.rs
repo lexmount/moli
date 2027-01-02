@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::document_runtime::{DocumentPolicyContainer, DomHandle};
+use crate::document_runtime::DomHandle;
 use crate::page_task_queue::RendererPageDocumentCompletionSender;
 use crate::service_worker_runtime::ServiceWorkerClientId;
 use crate::types::SubresourcePolicyContext;
@@ -1555,11 +1555,10 @@ pub(crate) enum FrameRequestKind {
 #[derive(Clone, Debug)]
 pub(crate) struct FrameSettingsObject {
     pub(crate) base_url: Url,
-    pub(crate) origin: String,
+    pub(crate) security: crate::document_runtime::CommittedDocumentSecurity,
     pub(crate) referrer_policy: Option<String>,
     #[cfg(test)]
     pub(crate) credentials_mode: RequestCredentialsMode,
-    pub(crate) document_policy_container: DocumentPolicyContainer,
     pub(crate) subresource_policy_context: SubresourcePolicyContext,
     pub(crate) service_worker_client_id: Option<ServiceWorkerClientId>,
     pub(crate) module_map_owner: ModuleMapOwner,
@@ -1569,10 +1568,11 @@ impl FrameSettingsObject {
     pub(crate) fn request_initiator_url(&self, base_url: &Url) -> Url {
         // URL resolution uses the document base, but fetch security uses the
         // Window's origin, including inherited and sandboxed opaque origins.
-        if moli_url::origin_ascii_serialization(base_url) == self.origin {
+        let origin = self.security.origin().web_origin();
+        if origin.same_origin_url(base_url) {
             base_url.clone()
         } else {
-            Url::parse(&self.origin)
+            Url::parse(origin.ascii_serialization())
                 .unwrap_or_else(|_| Url::parse("about:blank").expect("valid opaque initiator URL"))
         }
     }

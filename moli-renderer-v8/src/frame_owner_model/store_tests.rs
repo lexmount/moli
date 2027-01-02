@@ -181,8 +181,7 @@ fn main_frame_identity_uses_reserved_owner_records() {
         handle(1),
         url("https://example.test/page"),
         url("https://example.test/base/"),
-        "https://example.test".to_owned(),
-        policy_container(),
+        CommittedDocumentSecurity::new("https://example.test", policy_container()),
         policy_context(),
         Some(service_worker_client(17)),
     );
@@ -245,13 +244,16 @@ fn main_frame_identity_uses_reserved_owner_records() {
         url("https://example.test/base/")
     );
     assert_eq!(snapshot.realm_id, Some(FrameRealmId(0)));
-    assert_eq!(snapshot.settings.origin, "https://example.test");
+    assert_eq!(
+        snapshot.settings.security.origin().serialized(),
+        "https://example.test"
+    );
     assert_eq!(
         snapshot.settings.credentials_mode,
         RequestCredentialsMode::SameOrigin
     );
     assert_eq!(
-        snapshot.settings.document_policy_container,
+        snapshot.settings.security.policy().clone(),
         policy_container()
     );
     assert_eq!(
@@ -326,8 +328,7 @@ fn initial_main_document_commit_prepares_owners_before_replacement_without_turn_
         handle(1),
         url("about:blank"),
         url("https://example.test/"),
-        "https://example.test".to_owned(),
-        policy_container(),
+        CommittedDocumentSecurity::new("https://example.test", policy_container()),
         policy_context(),
         None,
     );
@@ -359,16 +360,37 @@ fn initial_main_document_commit_prepares_owners_before_replacement_without_turn_
         },
     );
 
+    let mut policy = policy_container();
+    policy.sandbox.forces_opaque_origin = true;
     assert_eq!(
         store.replace_initial_main_document(
             transition,
             handle(2),
             url("https://example.test/child"),
             url("https://example.test/child"),
+            CommittedDocumentSecurity::new("https://example.test", policy),
         ),
         Some(transition),
     );
     let current = store.current_main_owner_snapshot().unwrap();
+    assert!(
+        current
+            .settings
+            .security
+            .policy()
+            .sandbox
+            .forces_opaque_origin
+    );
+    assert_eq!(
+        store
+            .committed_origin(transition.current_owner())
+            .serialized(),
+        "null"
+    );
+    assert_eq!(
+        original.settings.security.origin().serialized(),
+        "https://example.test"
+    );
     assert_eq!(current.document_id, transition.current_owner().document_id);
     assert_eq!(current.local_window_id, original.local_window_id);
     assert_eq!(current.realm_id, original.realm_id);
@@ -411,6 +433,7 @@ fn initial_main_document_commit_prepares_owners_before_replacement_without_turn_
             handle(3),
             url("https://example.test/stale"),
             url("https://example.test/stale"),
+            CommittedDocumentSecurity::new("https://example.test", policy_container()),
         ),
         None
     );
@@ -434,8 +457,7 @@ fn main_document_replacement_rotates_document_owner_without_replacing_window_or_
         handle(1),
         url("https://example.test/page"),
         url("https://example.test/base/"),
-        "https://example.test".to_owned(),
-        policy_container(),
+        CommittedDocumentSecurity::new("https://example.test", policy_container()),
         policy_context(),
         Some(service_worker_client(17)),
     );
@@ -509,8 +531,7 @@ fn main_document_lifecycle_actions_are_owned_and_replacement_stale_drops_them() 
         handle(1),
         url("https://example.test/page"),
         url("https://example.test/base/"),
-        "https://example.test".to_owned(),
-        policy_container(),
+        CommittedDocumentSecurity::new("https://example.test", policy_container()),
         policy_context(),
         None,
     );
@@ -655,8 +676,7 @@ fn main_parser_deferred_delay_is_the_dcl_fact_source_and_replacement_owned() {
         handle(1),
         url("https://example.test/page"),
         url("https://example.test/base/"),
-        "https://example.test".to_owned(),
-        policy_container(),
+        CommittedDocumentSecurity::new("https://example.test", policy_container()),
         policy_context(),
         None,
     );
@@ -731,8 +751,7 @@ fn main_async_script_delays_are_exact_and_replacement_owned() {
         handle(1),
         url("https://example.test/page"),
         url("https://example.test/base/"),
-        "https://example.test".to_owned(),
-        policy_container(),
+        CommittedDocumentSecurity::new("https://example.test", policy_container()),
         policy_context(),
         None,
     );
@@ -841,8 +860,7 @@ fn stopping_a_document_invalidates_resource_delays_by_exact_identity() {
         handle(1),
         url("https://example.test/"),
         url("https://example.test/"),
-        "https://example.test".to_owned(),
-        policy_container(),
+        CommittedDocumentSecurity::new("https://example.test", policy_container()),
         policy_context(),
         None,
     );
@@ -966,8 +984,7 @@ fn main_style_load_event_binding_delays_complete_until_event_settlement() {
         handle(1),
         url("https://example.test/"),
         url("https://example.test/"),
-        "https://example.test".to_owned(),
-        policy_container(),
+        CommittedDocumentSecurity::new("https://example.test", policy_container()),
         policy_context(),
         None,
     );
@@ -1019,8 +1036,7 @@ fn main_modulepreload_owner_never_allocates_a_load_event_delay() {
         handle(1),
         url("https://example.test/"),
         url("https://example.test/"),
-        "https://example.test".to_owned(),
-        policy_container(),
+        CommittedDocumentSecurity::new("https://example.test", policy_container()),
         policy_context(),
         None,
     );
@@ -1052,8 +1068,7 @@ fn main_style_load_event_binding_cannot_settle_replacement_document() {
         handle(1),
         url("https://example.test/"),
         url("https://example.test/"),
-        "https://example.test".to_owned(),
-        policy_container(),
+        CommittedDocumentSecurity::new("https://example.test", policy_container()),
         policy_context(),
         None,
     );
@@ -1095,8 +1110,7 @@ fn main_image_request_delay_is_element_owned_and_replacement_safe() {
         handle(1),
         url("https://example.test/"),
         url("https://example.test/"),
-        "https://example.test".to_owned(),
-        policy_container(),
+        CommittedDocumentSecurity::new("https://example.test", policy_container()),
         policy_context(),
         None,
     );
@@ -1169,8 +1183,7 @@ fn main_stylesheet_subresource_delays_are_exact_and_replacement_safe() {
         handle(1),
         url("https://example.test/"),
         url("https://example.test/"),
-        "https://example.test".to_owned(),
-        policy_container(),
+        CommittedDocumentSecurity::new("https://example.test", policy_container()),
         policy_context(),
         None,
     );
@@ -1253,8 +1266,7 @@ fn main_media_delay_is_element_owned_and_cannot_settle_replacement() {
         handle(1),
         url("https://example.test/"),
         url("https://example.test/"),
-        "https://example.test".to_owned(),
-        policy_container(),
+        CommittedDocumentSecurity::new("https://example.test", policy_container()),
         policy_context(),
         None,
     );
@@ -1962,14 +1974,17 @@ fn child_current_owner_snapshot_requires_live_owner_records() {
         url("https://snapshot.test/base/")
     );
     assert_eq!(snapshot.realm_id, None);
-    assert_eq!(snapshot.settings.origin, "https://snapshot.test");
+    assert_eq!(
+        snapshot.settings.security.origin().serialized(),
+        "https://snapshot.test"
+    );
     assert_eq!(snapshot.settings.referrer_policy.as_deref(), Some("origin"));
     assert_eq!(
         snapshot.settings.credentials_mode,
         RequestCredentialsMode::Include
     );
     assert_eq!(
-        snapshot.settings.document_policy_container,
+        snapshot.settings.security.policy().clone(),
         policy_container()
     );
     assert_eq!(
@@ -3091,7 +3106,9 @@ fn document_open_reprojects_execution_context_work_to_replacement_document_owner
             .current_child_owner_snapshot(child_handle)
             .expect("replacement document should expose its LocalWindow settings")
             .settings
-            .document_policy_container,
+            .security
+            .policy()
+            .clone(),
         document_policy,
         "document.open must not replace the current LocalWindow policy container"
     );
@@ -4180,8 +4197,7 @@ fn direct_child_frame_finish_targets_the_exact_main_document_lifecycle() {
         handle(377),
         url("https://main-descendant.test/"),
         url("https://main-descendant.test/"),
-        "https://main-descendant.test".to_owned(),
-        policy_container(),
+        CommittedDocumentSecurity::new("https://main-descendant.test", policy_container()),
         policy_context(),
         None,
     );
@@ -4258,8 +4274,7 @@ fn main_document_completion_check_revalidates_blockers_and_owner() {
         handle(1),
         page_url.clone(),
         page_url.clone(),
-        "https://completion.test".to_owned(),
-        policy_container(),
+        CommittedDocumentSecurity::new("https://completion.test", policy_container()),
         policy_context(),
         None,
     );
@@ -4325,8 +4340,7 @@ fn child_explicit_open_can_reacquire_parent_while_main_load_is_dispatching() {
         handle(380),
         url("https://main-explicit-open.test/"),
         url("https://main-explicit-open.test/"),
-        "https://main-explicit-open.test".to_owned(),
-        policy_container(),
+        CommittedDocumentSecurity::new("https://main-explicit-open.test", policy_container()),
         policy_context(),
         None,
     );

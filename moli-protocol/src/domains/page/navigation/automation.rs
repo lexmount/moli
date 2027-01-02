@@ -159,10 +159,10 @@ pub(crate) fn prepare_automation_navigation(
         }
         AutomationCommand::TraverseHistory(command) => {
             command.context.session_id = None;
-            match resolve_devtools_history_traversal_destination(
+            match resolve_history_traversal_destination(
                 conn,
                 &owner,
-                &command.destination,
+                (&command.destination).into(),
             )? {
                 ResolvedDevToolsHistoryTraversal::Noop => {
                     (DirectNavigationResult::empty(), json!({}), true)

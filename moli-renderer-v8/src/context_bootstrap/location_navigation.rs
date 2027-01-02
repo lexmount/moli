@@ -22,8 +22,8 @@ use super::navigation_events::{
 };
 use super::navigation_lifecycle::{finish_navigation_error_events, scroll_navigated_document};
 use super::navigation_mutation::{
-    apply_local_window_location_navigation, apply_navigation_navigate_same_document,
-    sync_local_document_front_from_window, update_navigation_current_entry_for_same_document,
+    apply_navigation_navigate_same_document, sync_local_document_front_from_window,
+    update_navigation_current_entry_for_same_document,
 };
 use super::navigation_reload::{NavigationReloadAdmission, navigation_reload_admission};
 use super::navigation_result::{
@@ -690,7 +690,6 @@ fn navigate_location_object_with_options<'s>(
         };
         let is_javascript_url = resolved.scheme() == "javascript";
         let host_ptr = context_host_ptr_for_navigation_owner(scope, owner);
-        // Check before publishing Location or changing the entry in the child Window.
         if host_ptr.is_some_and(|host_ptr| {
             !unsafe { &*host_ptr }.child_navigation_url_is_handled(&resolved)
         }) {
@@ -728,29 +727,16 @@ fn navigate_location_object_with_options<'s>(
         {
             return;
         }
-        if !is_javascript_url {
-            sync_location_object(scope, location, resolved.as_str());
-            apply_local_window_location_navigation(scope, owner, &resolved, kind);
-        }
         if let Some(host_ptr) = host_ptr {
-            let host = unsafe { &mut *host_ptr };
-            if let Some(initiator) = file_source {
-                host.queue_child_file_navigation_without_seed_update(
-                    scope, handle, resolved, initiator,
-                );
-            } else if matches!(kind, LocationNavigationKind::Reload) {
-                host.queue_child_browsing_context_reload_from_existing_seed(
-                    scope,
-                    handle,
-                    resolved.as_str(),
-                );
-            } else {
-                host.queue_child_browsing_context_navigation_without_seed_update(
-                    scope,
-                    handle,
-                    resolved.as_str(),
-                );
-            }
+            // pagehide and script still run against the departing document.
+            // Publish the destination only when the child loader commits it.
+            unsafe { &mut *host_ptr }.queue_child_location_navigation(
+                scope,
+                handle,
+                resolved,
+                kind,
+                file_source,
+            );
         }
         return;
     }

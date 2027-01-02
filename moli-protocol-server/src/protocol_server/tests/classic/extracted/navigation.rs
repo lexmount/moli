@@ -1509,8 +1509,7 @@ async fn webdriver_classic_url_routes_execute_through_devtools_runtime() {
     .await;
 }
 #[tokio::test]
-async fn webdriver_classic_history_traversal_preserves_live_same_document_and_falls_back_after_restore()
- {
+async fn webdriver_classic_same_document_history_preserves_the_realm_before_and_after_restore() {
     async fn page() -> impl IntoResponse {
         (
             [(header::CONTENT_TYPE.as_str(), "text/html")],
@@ -1643,6 +1642,16 @@ async fn webdriver_classic_history_traversal_preserves_live_same_document_and_fa
     .await;
     assert_eq!(navigated_other, json!({ "value": null }));
 
+    // Crossing to a different Document invalidates the original element handle.
+    let (stale_status, stale) = classic_request_status_and_json(
+        app.clone(),
+        Method::GET,
+        &format!("/session/{session_id}/element/{element_id}/text"),
+    )
+    .await;
+    assert_eq!(stale_status, StatusCode::NOT_FOUND);
+    assert_eq!(stale["value"]["error"], json!("stale element reference"));
+
     let restored = classic_request_json(
         app.clone(),
         Method::POST,
@@ -1676,15 +1685,16 @@ async fn webdriver_classic_history_traversal_preserves_live_same_document_and_fa
     .await;
     assert_eq!(marked_restored_realm, json!({ "value": "?step=two" }));
 
-    let fallback_back = classic_request_json(
+    // The two query-string entries still share a Document after restoration.
+    let same_document_back = classic_request_json(
         app.clone(),
         Method::POST,
         &format!("/session/{session_id}/back"),
     )
     .await;
-    assert_eq!(fallback_back, json!({ "value": null }));
+    assert_eq!(same_document_back, json!({ "value": null }));
 
-    let fallback_state = classic_request_json_with_body(
+    let same_document_state = classic_request_json_with_body(
         app.clone(),
         Method::POST,
         &format!("/session/{session_id}/execute/sync"),
@@ -1695,24 +1705,53 @@ async fn webdriver_classic_history_traversal_preserves_live_same_document_and_fa
     )
     .await;
     assert_eq!(
-        fallback_state,
+        same_document_state,
         json!({
             "value": {
                 "search": "?step=one",
-                "marker": false,
+                "marker": true,
             }
         })
     );
 
-    let (stale_status, stale) = classic_request_status_and_json(
+    let text = classic_request_json(
         app.clone(),
         Method::GET,
         &format!("/session/{session_id}/element/{restored_element_id}/text"),
     )
     .await;
-    assert_eq!(stale_status, StatusCode::NOT_FOUND);
-    assert_eq!(stale["value"]["error"], json!("stale element reference"));
+    assert_eq!(text, json!({ "value": "same-document" }));
 
+    // Refresh creates a new realm. Both query-string entries must now traverse in it.
+    let refresh = classic_request_json(
+        app.clone(),
+        Method::POST,
+        &format!("/session/{session_id}/refresh"),
+    )
+    .await;
+    assert_eq!(refresh, json!({ "value": null }));
+    let fresh = classic_request_json_with_body(
+        app.clone(), Method::POST, &format!("/session/{session_id}/execute/sync"),
+        json!({"script":"window.afterReload = 42; return typeof window.__restoredRealmMarker;", "args":[]}),
+    ).await;
+    assert_eq!(fresh["value"], "undefined");
+    for (operation, search) in [("forward", "?step=two"), ("back", "?step=one")] {
+        let result = classic_request_json(
+            app.clone(),
+            Method::POST,
+            &format!("/session/{session_id}/{operation}"),
+        )
+        .await;
+        assert_eq!(result, json!({"value":null}));
+        let state = classic_request_json_with_body(
+            app.clone(),
+            Method::POST,
+            &format!("/session/{session_id}/execute/sync"),
+            json!({"script":"return [location.search, window.afterReload];", "args":[]}),
+        )
+        .await;
+        assert_eq!(state["value"], json!([search, 42]));
+    }
     fixture_server.abort();
 }
 #[tokio::test]

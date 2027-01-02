@@ -2,9 +2,7 @@ use anyhow::{Result, anyhow};
 use moli_encoding::DocumentStreamingDecoder;
 use std::time::Instant;
 
-use super::streaming::{
-    RawDocumentBodySource, enqueue_streaming_raw_chunk, sync_document_character_set_from_decoder,
-};
+use super::streaming::{RawDocumentBodySource, enqueue_streaming_raw_chunk};
 use super::streaming_input::{StreamingDocumentInputEvent, StreamingDocumentInputSource};
 use super::{
     ConcurrentParseTimeRuntime, PageVm, ParseTimePageVmCreationOutcome,
@@ -140,7 +138,7 @@ impl PendingStreamingPhaseOneContinuation {
             // Page.stopLoading stops the parser: input received after the stop
             // is discarded, and `input` is dropped with this closed
             // continuation, which cancels the rest of the body.
-            runtime.close_streaming_html_input();
+            runtime.close_streaming_input();
             observed_input = true;
             input_finished = true;
         } else if deferred_main_resource_failure.is_none() {
@@ -162,11 +160,10 @@ impl PendingStreamingPhaseOneContinuation {
                             deferred_main_resource_failure = Some(error);
                             break;
                         }
-                        if let Some(tail) = decoder.finish() {
-                            runtime.enqueue_streaming_html_chunk(tail);
-                        }
-                        sync_document_character_set_from_decoder(&mut runtime, &decoder);
-                        runtime.close_streaming_html_input();
+                        runtime.finish_streaming_input(
+                            &mut decoder,
+                            service_worker_preload_context.as_ref(),
+                        );
                         input_finished = true;
                         break;
                     }
@@ -288,7 +285,7 @@ impl PendingStreamingPhaseOneContinuation {
             }
             ParseTimePageVmStreamingProgress::NeedMoreInput(_) => {
                 return Err(anyhow!(
-                    "closed streaming html input should not stall waiting for more input"
+                    "closed streaming document input should not stall waiting for more input"
                 ));
             }
             ParseTimePageVmStreamingProgress::TriggeredNavigation { page_vm, stage } => {

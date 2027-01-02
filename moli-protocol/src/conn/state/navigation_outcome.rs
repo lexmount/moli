@@ -11,29 +11,46 @@ use crate::automation::FrontendProtocol;
 use crate::conn::{CommandOwnerScope, ResponseCommitReady};
 use crate::domains::network::{
     CompletedDocumentProgressTransfer, CompletedDownloadProgressTransfer,
-    CompletedMainDocumentNetworkEvents,
+    CompletedMainDocumentNetworkEvents, MainDocumentBodyNetworkProgress,
 };
 
 use super::{PageTargetIdentity, browser_context::BrowserContext};
 
-pub(crate) const NETWORK_ERROR_PAGE_URL: &str = "chrome-error://chromewebdata/";
+pub(crate) use moli_page_types::navigation::NETWORK_ERROR_PAGE_URL;
 
 #[derive(Clone, Debug)]
 pub(crate) struct NetworkErrorPageNavigation {
-    error_text: String,
+    pub(crate) error: moli_page_types::navigation::NavigationError,
     unreachable_url: Url,
+    pub(crate) pending_response: Option<Box<CompletedMainDocumentNetworkEvents>>,
 }
 
 impl NetworkErrorPageNavigation {
-    pub(crate) fn new(error_text: String, unreachable_url: Url) -> Self {
+    pub(crate) fn new(
+        error: moli_page_types::navigation::NavigationError,
+        unreachable_url: Url,
+    ) -> Self {
         Self {
-            error_text,
+            error,
             unreachable_url,
+            pending_response: None,
         }
     }
 
+    /// Preserve the original HTTP response for delivery before loadingFailed
+    /// when it was not already published by a live sender.
+    pub(crate) fn with_response_progress(
+        mut self,
+        progress: MainDocumentBodyNetworkProgress,
+    ) -> Self {
+        if let MainDocumentBodyNetworkProgress::CompletedBody(events) = progress {
+            self.pending_response = Some(events);
+        }
+        self
+    }
+
     pub(crate) fn error_text(&self) -> &str {
-        &self.error_text
+        self.error.error_text()
     }
 
     pub(crate) fn unreachable_url(&self) -> &Url {
@@ -173,7 +190,7 @@ impl RendererMainDocumentCommitSeed {
                 .as_ref()
                 .map(|initiator| initiator.document_referrer(final_url)),
             timestamp: self.timestamp,
-            session_history_position: None,
+            browser_history: None,
             browsing_context_group: self
                 .browsing_context_group
                 .as_ref()
@@ -186,24 +203,9 @@ pub(crate) use moli_core::download::DownloadBody as CompletedDownloadBody;
 
 #[derive(Debug)]
 pub(crate) struct CompletedDownloadBodyArtifact {
-    body: CompletedDownloadBody,
-    response_headers: Vec<(String, Vec<u8>)>,
-}
-
-impl CompletedDownloadBodyArtifact {
-    pub(crate) fn from_body(
-        body: CompletedDownloadBody,
-        response_headers: Vec<(String, Vec<u8>)>,
-    ) -> Self {
-        Self {
-            body,
-            response_headers,
-        }
-    }
-
-    pub(crate) fn into_parts(self) -> (CompletedDownloadBody, Vec<(String, Vec<u8>)>) {
-        (self.body, self.response_headers)
-    }
+    pub(crate) status: u16,
+    pub(crate) headers: Vec<(String, Vec<u8>)>,
+    pub(crate) body: CompletedDownloadBody,
 }
 
 #[derive(Debug)]
@@ -216,19 +218,23 @@ pub struct LoadedNavigation<PageValue = Page> {
     pub request_method: String,
     pub request_headers: moli_fetch::RequestHeaders,
     pub response_status: u16,
-    pub response_headers: Vec<(String, Vec<u8>)>,
+    pub response_headers: moli_fetch::DocumentHeaders,
     pub response_from_cache: bool,
     pub initial_runtime_realms: Vec<RendererRuntimeRealmInfo>,
     pub renderer_output_predecessor: Option<moli_core::RendererOutputFence>,
     pub(crate) main_document_commit: Option<Arc<RendererMainDocumentCommit>>,
-    pub(crate) document_progress_transfer: CompletedDocumentProgressTransfer,
-    pub(crate) network_error_page: Option<NetworkErrorPageNavigation>,
+    /// A committed error page has a failed request, with no response body
+    /// or successful transfer of its own.
+    pub(crate) document_progress:
+        Result<CompletedDocumentProgressTransfer, NetworkErrorPageNavigation>,
 }
 
 impl LoadedNavigation {
     #[cfg(test)]
     pub(crate) fn response_body(&self) -> String {
-        self.document_progress_transfer
+        self.document_progress
+            .as_ref()
+            .expect("loaded response")
             .body()
             .materialize_lossy_string()
             .expect("test navigation body should be readable")
@@ -238,7 +244,9 @@ impl LoadedNavigation {
     pub(crate) fn completed_body_network_events(
         &self,
     ) -> &crate::domains::network::CompletedMainDocumentNetworkEvents {
-        self.document_progress_transfer
+        self.document_progress
+            .as_ref()
+            .expect("loaded response")
             .completed_body_network_events()
             .expect("navigation uses streaming body network events")
     }

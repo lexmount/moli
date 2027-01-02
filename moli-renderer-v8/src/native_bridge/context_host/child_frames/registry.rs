@@ -81,6 +81,7 @@ impl PageScriptHost {
             return;
         }
         let position = history.position();
+        let step = history.current_step();
         self.rebase_pending_history_traversals(&removed);
         // Only lightweight popups share this host with their opener. A CDP
         // popup Page has its own host and publishes through its main history.
@@ -93,7 +94,8 @@ impl PageScriptHost {
                     indices: removed.iter().map(|step| step.index).collect(),
                 },
                 root_url: self.document_url().to_string(),
-                root_entry_steps: Vec::new(),
+                step,
+                context: binding.context,
             });
         }
     }
@@ -264,63 +266,44 @@ impl PageScriptHost {
                     .unwrap_or_else(|| {
                         Self::child_browsing_context_initial_live_bootstrap(&attribute_bootstrap)
                     });
-                let navigation_entry_seed = if attribute_bootstrap_changed {
-                    let mut seed = existing
-                        .as_ref()
-                        .map(|entry| entry.navigation_entry_seed())
-                        .unwrap_or_else(|| {
-                            Self::child_browsing_context_single_entry_seed(&live_bootstrap)
-                        });
-                    if let Some(url) =
-                        Self::child_browsing_context_navigation_entry_url(&attribute_bootstrap)
-                    {
-                        let appends_committed_srcdoc_navigation = matches!(
-                            attribute_bootstrap,
-                            ChildBrowsingContextBootstrap::Srcdoc { .. }
-                        ) && existing
-                            .as_ref()
-                            .is_some_and(|entry| !entry.has_uncommitted_navigation_seed());
-                        if appends_committed_srcdoc_navigation {
-                            Self::apply_child_browsing_context_navigation_to_entry_seed(
-                                &mut seed, &url,
-                            );
-                        } else {
-                            Self::replace_child_browsing_context_navigation_in_entry_seed(
-                                &mut seed, &url,
-                            );
+                // An initial non-blank attribute is provisional until its Document
+                // replaces the synchronous initial about:blank.
+                let committed_navigation_entry_seed = existing
+                    .as_ref()
+                    .map(ChildBrowsingContextEntry::committed_navigation_entry_seed)
+                    .unwrap_or_else(|| {
+                        Self::child_browsing_context_single_entry_seed(&live_bootstrap)
+                    });
+                let pending_navigation_entry_seed = match &existing {
+                    Some(entry) if attribute_bootstrap_changed => {
+                        // Another attribute write can supersede an uncommitted
+                        // destination. Both writes start at the live Document.
+                        let mut seed = committed_navigation_entry_seed.clone();
+                        if let Some(url) =
+                            Self::child_browsing_context_navigation_entry_url(&attribute_bootstrap)
+                        {
+                            if !self.child_current_document_is_initial_empty(handle)
+                                && entry.committed_document_href() != Some(url.as_str())
+                                && !matches!(
+                                    &attribute_bootstrap,
+                                    ChildBrowsingContextBootstrap::Url(url) if url.scheme() == "javascript"
+                                )
+                            {
+                                Self::apply_child_browsing_context_navigation_to_entry_seed(
+                                    &mut seed, &url,
+                                );
+                            } else {
+                                Self::replace_child_browsing_context_navigation_in_entry_seed(
+                                    &mut seed, &url,
+                                );
+                            }
                         }
+                        Some(seed)
                     }
-                    seed
-                } else {
-                    existing
-                        .as_ref()
-                        .map(|entry| entry.navigation_entry_seed())
-                        .unwrap_or_else(|| {
-                            Self::child_browsing_context_single_entry_seed(&attribute_bootstrap)
-                        })
-                };
-                let committed_navigation_entry_seed = if is_new {
-                    // The target entry is planned when a frame owner with a
-                    // non-blank navigation attribute is discovered, but its
-                    // live Document is still the synchronous initial empty
-                    // document. Keep the committed projection pinned to that
-                    // actual Document until NavigationCommit installs the
-                    // fetched/srcdoc target. Otherwise a pending iframe can
-                    // expose the target URL together with the old complete
-                    // about:blank Document.
-                    Self::child_browsing_context_single_entry_seed(&live_bootstrap)
-                } else if attribute_bootstrap_changed {
-                    existing
-                        .as_ref()
-                        .map(|entry| entry.committed_navigation_entry_seed())
-                        .unwrap_or_else(|| {
-                            Self::child_browsing_context_single_entry_seed(&live_bootstrap)
-                        })
-                } else {
-                    existing
-                        .as_ref()
-                        .map(|entry| entry.committed_navigation_entry_seed())
-                        .unwrap_or_else(|| navigation_entry_seed.clone())
+                    Some(entry) => entry.pending_navigation_entry_seed.clone(),
+                    None => (attribute_bootstrap != live_bootstrap).then(|| {
+                        Self::child_browsing_context_single_entry_seed(&attribute_bootstrap)
+                    }),
                 };
                 let performance_time_origin = if is_new {
                     ChildPerformanceTimeOrigin::now()
@@ -506,7 +489,7 @@ impl PageScriptHost {
                                 )
                             }),
                         live_bootstrap,
-                        navigation_entry_seed,
+                        pending_navigation_entry_seed,
                         committed_navigation_entry_seed,
                         cached_snapshot,
                         document_policy_container,

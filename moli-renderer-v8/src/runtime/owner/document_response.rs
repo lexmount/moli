@@ -75,14 +75,18 @@ impl RendererCreateStreamingRawPageRequest {
             &blocked_url_patterns,
         );
         let document_policy_container = DocumentPolicyContainer::from_navigation_response_headers(
-            &response_headers,
+            &response_headers.fields,
             &final_url,
         )
         .with_content_security_policy_bypass(document_settings.bypass_content_security_policy);
         let document_default_language =
-            crate::document_language::document_default_language_from_headers(&response_headers);
+            crate::document_language::document_default_language_from_headers(
+                &response_headers.fields,
+            );
         let document_last_modified =
-            crate::document_last_modified::document_last_modified_from_headers(&response_headers);
+            crate::document_last_modified::document_last_modified_from_headers(
+                &response_headers.fields,
+            );
         let mut env = PageVmEnvConfig {
             window_identity,
             web_storage,
@@ -112,6 +116,18 @@ impl RendererCreateStreamingRawPageRequest {
                 .map(RendererReservedServiceWorkerClient::release),
         };
         env.apply_main_document_commit_referrer();
+        if let Some(commit) = &env.main_document_commit
+            && let Some(update) = &commit.browser_history
+        {
+            crate::context_bootstrap::BrowserHistoryCommit::bind_entry(
+                update,
+                commit
+                    .unreachable_url
+                    .as_deref()
+                    .unwrap_or(final_url.as_str()),
+                &mut env.navigation_bootstrap_entry,
+            );
+        }
 
         let bootstrap_executor = local_executor.clone();
         PageVm::run_bootstrap_future_on_fresh_local_task(

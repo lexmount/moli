@@ -27,7 +27,7 @@ struct LoadedNavigationPublication {
     pending_download: Option<moli_core::page::RendererPendingDownloadActivation>,
     page_creation_artifacts: RendererPageCreationArtifacts,
     final_url: Url,
-    response_headers: Vec<(String, Vec<u8>)>,
+    document_mime: Option<std::sync::Arc<moli_web_mime::MimeType>>,
     response_from_cache: bool,
     main_document_body: Option<crate::conn::CapturedBody>,
     renderer_output_predecessor: Option<moli_core::RendererOutputFence>,
@@ -52,7 +52,7 @@ impl LoadedNavigationPublication {
             pending_download,
             page_creation_artifacts,
             final_url,
-            response_headers,
+            document_mime,
             response_from_cache,
             main_document_body,
             initial_runtime_realms,
@@ -69,7 +69,7 @@ impl LoadedNavigationPublication {
                 pending_download,
                 page_creation_artifacts,
                 final_url,
-                response_headers,
+                document_mime,
                 response_from_cache,
                 main_document_body,
                 renderer_output_predecessor,
@@ -123,7 +123,7 @@ impl LoadedNavigationPublication {
             pending_download,
             page_creation_artifacts,
             final_url,
-            response_headers,
+            document_mime,
             response_from_cache,
             main_document_body,
             renderer_output_predecessor,
@@ -139,10 +139,8 @@ impl LoadedNavigationPublication {
             token.clone(),
         );
         if let Some(error) = network_error_page {
-            navigation_activity = navigation_activity.with_network_error_page_result(
-                error.error_text().to_owned(),
-                main_document_commit,
-            );
+            navigation_activity = navigation_activity
+                .with_network_error_page_result(error.error, main_document_commit);
         }
         if !is_network_error_page {
             let _ = conn.commit_main_document_resource_for_owner(
@@ -150,7 +148,7 @@ impl LoadedNavigationPublication {
                 navigation_activity.state().frame_id.clone(),
                 navigation_activity.state().loader_id.clone(),
                 final_url.clone(),
-                response_headers,
+                document_mime,
                 response_from_cache,
                 main_document_body,
             );

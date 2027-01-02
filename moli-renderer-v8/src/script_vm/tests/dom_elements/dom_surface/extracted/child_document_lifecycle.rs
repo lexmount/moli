@@ -28,7 +28,7 @@ async fn element_matches_delegates_loaded_child_document_elements() {
             r##"
 (() => {
   const doc = document.querySelector("iframe").contentDocument;
-  doc.defaultView.history.replaceState(null, "", "#target");
+  doc.defaultView.history.replaceState(null, "", "about:srcdoc#target");
   const code = doc.getElementById("code");
   return [
     code.ownerDocument === doc,
@@ -2275,4 +2275,102 @@ fn blob_child_document_accepts_html_mime_parameters() {
         .expect("blob child document should materialize");
 
     assert_eq!(result, "true");
+}
+
+#[tokio::test]
+async fn local_svg_iframes_commit_xml_documents_for_data_and_blob_urls() {
+    let mut vm = new_storage_html_test_vm("https://child-svg.test/");
+    vm.exec(
+        r#"
+        const svg = '<svg xmlns="http://www.w3.org/2000/svg" id="vector"><title>café</title></svg>';
+        const type = 'image/svg+xml;charset=utf-8';
+        for (const url of ['data:' + type + ',' + encodeURIComponent(svg),
+                           URL.createObjectURL(new Blob([svg], {type}))]) {
+            const frame = document.createElement('iframe');
+            frame.src = url;
+            document.body.appendChild(frame);
+        }
+        "#,
+        None,
+    )
+    .unwrap();
+    vm.drain_pending_child_frame_work_for_test();
+    let host = vm._context_host.borrow();
+    let frames = host.child_browsing_context_handles_in_document_order();
+    assert_eq!(frames.len(), 2);
+    let dom = vm.document_runtime.dom_host();
+    for (frame, scheme) in frames.into_iter().zip(["data", "blob"]) {
+        assert_eq!(
+            host.child_browsing_context_current_url(frame)
+                .unwrap()
+                .scheme(),
+            scheme
+        );
+        let document = host.child_browsing_context_document_handle(frame).unwrap();
+        let root = dom
+            .element_handle_by_id_in_subtree(document, "vector")
+            .unwrap();
+        assert_eq!(dom.node(root).and_then(Node::parent_node), Some(document));
+        assert_eq!(dom.text_content(root).as_deref(), Some("café"));
+        assert_eq!(
+            dom.node(document)
+                .and_then(Node::as_document)
+                .unwrap()
+                .content_type(),
+            "image/svg+xml"
+        );
+    }
+}
+
+#[tokio::test]
+async fn local_binary_iframes_keep_the_current_document_and_respect_download_policy() {
+    for sandboxed in [false, true] {
+        let mut vm = new_storage_html_test_vm("https://child-binary.test/");
+        vm.exec(
+            &format!(
+                r#"
+            const frame = document.createElement('iframe');
+            if ({sandboxed}) frame.setAttribute('sandbox', '');
+            frame.src = 'data:text/html,<p id="retained">original</p>';
+            document.body.appendChild(frame);
+            "#
+            ),
+            None,
+        )
+        .unwrap();
+        vm.drain_pending_child_frame_work_for_test();
+        let frame = vm
+            ._context_host
+            .borrow()
+            .child_browsing_context_handles_in_document_order()[0];
+        let original = vm
+            ._context_host
+            .borrow()
+            .child_browsing_context_document_handle(frame)
+            .unwrap();
+        for url in [
+            "'data:application/octet-stream,%3Cp%3Eraw%3C/p%3E'",
+            "URL.createObjectURL(new Blob(['<p>raw</p>'], {type: 'application/octet-stream'}))",
+        ] {
+            vm.exec(&format!("frame.src = {url}"), None).unwrap();
+            vm.drain_pending_child_frame_work_for_test();
+            assert_eq!(
+                vm._context_host
+                    .borrow()
+                    .child_browsing_context_document_handle(frame),
+                Some(original)
+            );
+            let downloads = vm.take_pending_download_activations();
+            if sandboxed {
+                assert!(downloads.is_empty());
+            } else {
+                assert_eq!(downloads.len(), 1);
+                let response = downloads[0].response.as_ref().unwrap();
+                assert_eq!(
+                    response.body,
+                    crate::runtime::RendererDownloadBody::Buffered(b"<p>raw</p>".to_vec())
+                );
+            }
+        }
+    }
 }

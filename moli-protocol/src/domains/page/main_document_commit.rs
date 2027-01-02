@@ -12,29 +12,19 @@ use crate::domains::activity::{
 /// never rebuild them from the protocol's current target state: by the time a
 /// publication arrives, another navigation may already own the target.
 #[derive(Debug)]
+struct MainDocumentCommitEvent {
+    source_document: moli_core::RendererDocumentLifecycleIdentity,
+    commit: RendererMainDocumentCommit,
+    content_type: String,
+}
+
+#[derive(Debug)]
 pub(in crate::domains) struct MainDocumentCommitPreparedOutput {
-    commits: Vec<(
-        moli_core::RendererDocumentLifecycleIdentity,
-        RendererMainDocumentCommit,
-    )>,
+    commits: Vec<MainDocumentCommitEvent>,
 }
 
 impl MainDocumentCommitPreparedOutput {
-    fn new(
-        source_document: moli_core::RendererDocumentLifecycleIdentity,
-        commit: RendererMainDocumentCommit,
-    ) -> Self {
-        Self {
-            commits: vec![(source_document, commit)],
-        }
-    }
-
-    fn take_commits(
-        &mut self,
-    ) -> Vec<(
-        moli_core::RendererDocumentLifecycleIdentity,
-        RendererMainDocumentCommit,
-    )> {
+    fn take_commits(&mut self) -> Vec<MainDocumentCommitEvent> {
         std::mem::take(&mut self.commits)
     }
 
@@ -55,7 +45,12 @@ pub(in crate::domains) fn project_main_document_commit(
         return;
     };
 
-    for (source_document, commit) in commits {
+    for MainDocumentCommitEvent {
+        source_document,
+        commit,
+        content_type,
+    } in commits
+    {
         let owner = context.owner();
         let Some((current_frame_id, _, _, _)) =
             conn.target_session_owner_frame_tree_identity_for_owner(owner)
@@ -92,7 +87,12 @@ pub(in crate::domains) fn project_main_document_commit(
         {
             progress.publish_prepared_response_metadata(&mut events);
         }
-        events.extend(main_document_commit_background_events(conn, owner, &commit));
+        events.extend(main_document_commit_background_events(
+            conn,
+            owner,
+            &commit,
+            &content_type,
+        ));
         context.command.protocol_events_mut().extend(events);
     }
 }
@@ -104,6 +104,7 @@ pub(crate) fn main_document_commit_background_events(
     conn: &mut CdpConnection,
     owner: &CommandOwnerScope,
     commit: &RendererMainDocumentCommit,
+    content_type: &str,
 ) -> Vec<crate::conn::BackgroundProtocolEvent> {
     let session_ids = conn.page_event_session_ids_for_owner(owner);
     let mut events = Vec::new();
@@ -168,6 +169,7 @@ pub(crate) fn main_document_commit_background_events(
             &commit.frame_id,
             &commit.loader_id,
             &commit.url,
+            content_type,
             commit.unreachable_url.as_deref(),
             &commit.security_origin,
             &commit.secure_context_type,
@@ -185,10 +187,18 @@ pub(in crate::domains) const SLOT_MAIN_DOCUMENT_COMMIT: ProtocolOutputSlot =
 pub(in crate::domains) fn append_renderer_main_document_commit_to_output_sink(
     source_document: moli_core::RendererDocumentLifecycleIdentity,
     commit: RendererMainDocumentCommit,
+    content_type: String,
     sink: &mut (impl ProtocolOutputSink + ?Sized),
 ) {
     sink.push_produced_slot(SLOT_MAIN_DOCUMENT_COMMIT);
     sink.push_prepared_payload(
-        MainDocumentCommitPreparedOutput::new(source_document, commit).into(),
+        MainDocumentCommitPreparedOutput {
+            commits: vec![MainDocumentCommitEvent {
+                source_document,
+                commit,
+                content_type,
+            }],
+        }
+        .into(),
     );
 }

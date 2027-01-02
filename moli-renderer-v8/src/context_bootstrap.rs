@@ -261,6 +261,7 @@ pub(crate) use navigation_history_pruning::{
 pub(crate) use navigation_result::{
     NavigationFinishedResultApplication, apply_pending_navigation_finished_result,
 };
+pub(crate) use navigation_seed::{history_entry_seed_for_reload, popup_history_seed_for_traversal};
 pub(crate) use navigation_traversal_coordinator::abort_history_traversal_admissions;
 pub(crate) use navigation_traversal_execution::apply_authorized_history_traversal_task;
 pub(crate) use selection_callbacks::{delete_editing_host_selection, select_all_children};
@@ -502,11 +503,11 @@ pub(crate) use self::navigation_bootstrap::{
 };
 pub(crate) use self::navigation_events::dispatch_cross_document_navigation_navigate_event_for_window;
 pub(crate) use self::navigation_events::dispatch_srcdoc_navigation_navigate_event_for_window;
-pub(crate) use self::navigation_mutation::apply_local_window_location_navigation;
+pub(crate) use self::navigation_mutation::commit_popup_navigation_history;
 pub(crate) use self::navigation_restore::{
-    capture_inherited_history_for_browser_commit, commit_navigation_history_for_document,
-    inherited_history_seed_for_browser_commit, install_navigation_bootstrap_entry,
-    install_navigation_bootstrap_entry_for_holder, install_navigation_entry_view_for_holder,
+    BrowserHistoryCommit, HistoryDestination, commit_navigation_history_for_document,
+    install_navigation_bootstrap_entry, install_navigation_bootstrap_entry_for_holder,
+    install_navigation_entry_view_for_holder,
 };
 pub(crate) use self::navigation_traversal::queue_top_level_history_traversal_by_delta;
 #[cfg(feature = "molio")]

@@ -76,6 +76,7 @@ pub enum RendererOwnerAction {
         url: url::Url,
         commit: moli_page_types::SessionHistoryCommit,
         position: moli_session_history::SessionHistoryPosition,
+        entry: moli_page_types::CommittedHistoryEntry,
     },
     SessionHistoryUpdate {
         source_document: RendererDocumentLifecycleIdentity,
@@ -115,6 +116,7 @@ pub enum RendererProtocolObservation {
     MainDocumentCommit {
         source_document: RendererDocumentLifecycleIdentity,
         commit: RendererMainDocumentCommit,
+        content_type: String,
     },
     DocumentTitleChanged(RendererDocumentTitleChanged),
     DocumentLifecycle(RendererDocumentLifecycleEvent),
@@ -170,6 +172,27 @@ pub(crate) enum RendererOutputResolutionError {
 }
 
 impl PendingRendererOutputRecord {
+    pub(crate) fn main_document_commit(
+        source_document: RendererDocumentLifecycleIdentity,
+        commit: RendererMainDocumentCommit,
+        runtime: &crate::document_runtime::DocumentRuntime,
+    ) -> Self {
+        // The Document may differ from the network resource, e.g. an image wrapper.
+        let content_type = runtime
+            .dom_host()
+            .document_content_type_for_handle(runtime.document_handle())
+            .unwrap_or("text/html")
+            .to_owned();
+        Self::observation(
+            None,
+            RendererProtocolObservation::MainDocumentCommit {
+                source_document,
+                commit,
+                content_type,
+            },
+        )
+    }
+
     pub(crate) fn from_parts(
         causal_command: Option<RendererRuntimeCommandCausalIdentity>,
         item: RendererOutputItem,

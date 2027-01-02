@@ -1,6 +1,28 @@
 use super::*;
 use crate::document_script_scheduler::ParseTimeDocumentScriptEvent;
 
+pub(super) enum ResponseInput {
+    Html,
+    Text,
+    // A fatal XML encoding error replaces the entire parser input. Keep
+    // decoded text until EOF so invalid markup cannot preload or run scripts.
+    Xml(String),
+}
+
+impl ResponseInput {
+    pub(super) fn accept_decoded_chunk(&mut self, chunk: String) -> Option<String> {
+        let Self::Xml(source) = self else {
+            return Some(chunk);
+        };
+        if source.is_empty() {
+            *source = chunk;
+        } else {
+            source.push_str(&chunk);
+        }
+        None
+    }
+}
+
 pub(super) struct ParseTimeDriverState {
     pub(super) final_url: Url,
     pub(super) document_character_set: String,
@@ -9,7 +31,7 @@ pub(super) struct ParseTimeDriverState {
     pub(super) buffered_document_preloads: Box<BufferedDocumentPreloadState>,
     pub(super) service_worker_preload_context: Option<ServiceWorkerScriptPreloadContext>,
     pub(super) input_closed: bool,
-    pub(super) is_text_document: bool,
+    pub(super) response_input: ResponseInput,
 }
 
 impl ParseTimeDriverState {
@@ -30,7 +52,7 @@ impl ParseTimeDriverState {
             buffered_document_preloads: Box::default(),
             service_worker_preload_context: None,
             input_closed: false,
-            is_text_document: false,
+            response_input: ResponseInput::Html,
         }
     }
 
@@ -46,20 +68,22 @@ impl ParseTimeDriverState {
             buffered_document_preloads: Box::default(),
             service_worker_preload_context: None,
             input_closed: false,
-            is_text_document: true,
+            response_input: ResponseInput::Text,
         }
     }
 
-    pub(super) fn new_xml(final_url: Url) -> Self {
+    pub(super) fn new_xml(final_url: Url, content_type: &str) -> Self {
+        let mut parser_session = DocumentParserSession::start_main_xml_document(final_url.clone());
+        parser_session.set_xml_document_content_type(content_type.to_owned());
         Self {
-            parser_session: DocumentParserSession::start_main_xml_document(final_url.clone()),
+            parser_session,
             final_url,
             document_character_set: "UTF-8".to_owned(),
             scheduler: DocumentScriptScheduler::new(),
             buffered_document_preloads: Box::default(),
             service_worker_preload_context: None,
             input_closed: false,
-            is_text_document: false,
+            response_input: ResponseInput::Xml(String::new()),
         }
     }
 

@@ -11,9 +11,12 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Awaitable, Callable
 from urllib.parse import urlencode
 
+from playwright.async_api import Error as PlaywrightError
+
 from ..config import is_moli_browser
 from ..diagnostics import new_cdp_session
 from ..assertions import SmokeError, assert_equal, record_contract, wait_until
+from ..fixture import NAVIGATION_SVG, NAVIGATION_SVG_TYPE
 from ..helpers import attach_cdp_event_collector
 from ..navigation import navigate_cdp
 from ..state import SmokeState
@@ -48,9 +51,13 @@ async def run_navigation_outcomes_group(state: SmokeState) -> None:
         "Runtime.enable",
         "Network.enable",
         "Page.navigate",
+        "Page.getResourceContent",
+        "Page.searchInResource",
         "Runtime.evaluate",
         "Fetch.enable",
+        "Fetch.disable",
         "Fetch.continueRequest",
+        "Fetch.getResponseBody",
         "Fetch.failRequest",
         "Fetch.continueResponse",
         "Fetch.fulfillRequest",
@@ -88,6 +95,17 @@ def _contracts() -> tuple[NavigationOutcomeContract, ...]:
             "A redirect chain ending in a 404 commits only the final URL. Network reports the HTTP status on the same Document request.",
             _redirect_to_http_404,
         ),
+        *(
+            NavigationOutcomeContract(
+                f"navigate_svg_{entry}_{action}{'_read' if read else ''}",
+                "SVG commits on direct navigation and header edits. Fulfilling with binary "
+                "MIME downloads the same bytes. Reading the paused body preserves both outcomes.",
+                partial(_svg_navigation, entry=entry, action=action, read=read),
+            )
+            for entry in ("page", "link", "frame")
+            for action in ("direct", "continue", "fulfill", "chain")
+            for read in ((False,) if action in ("direct", "chain") else (False, True))
+        ),
         NavigationOutcomeContract(
             "navigate_attachment_retains_active_document",
             "A text attachment reports isDownload with response metadata and leaves the active Document and realm untouched.",
@@ -114,9 +132,9 @@ def _contracts() -> tuple[NavigationOutcomeContract, ...]:
             _error_status_attachment,
         ),
         NavigationOutcomeContract(
-            "navigate_binary_mime_outcome_is_self_consistent",
-            "A binary main response always exposes headers and either becomes a download or commits a lifecycle-bearing external Document without mixing the two outcomes.",
-            _binary_mime,
+            "navigate_binary_mime_is_download",
+            "An octet-stream response downloads and leaves the active Document untouched.",
+            partial(_successful_download, route="/chromium-resource-xhr.bin", expected_mime="application/octet-stream"),
         ),
         NavigationOutcomeContract(
             "navigate_http_error_commits_document",
@@ -292,6 +310,181 @@ async def _redirect_to_http_404(state: SmokeState) -> dict[str, Any]:
         }
 
 
+async def _navigate_svg(
+    probe: NavigationProbe, url: str, entry: str
+) -> dict[str, Any] | None:
+    if entry == "page":
+        return await probe.cdp.send("Page.navigate", {"url": url})
+    if entry == "frame":
+        await probe.page.evaluate("url => { document.querySelector('iframe').src = url }", url)
+    else:
+        await probe.page.evaluate(
+            """url => {
+                const link = document.createElement('a');
+                link.href = url;
+                document.body.append(link);
+                link.click();
+            }""",
+            url,
+        )
+    return None
+
+
+async def _svg_response(
+    probe: NavigationProbe, url: str, entry: str, action: str, read: bool
+) -> dict[str, Any] | None:
+    if action == "direct":
+        return await _navigate_svg(probe, url, entry)
+
+    cdp = probe.cdp
+    if action == "chain":
+        # A second handler can change headers after the first supplied a new body.
+        initial = asyncio.get_running_loop().create_future()
+        cdp.once("Fetch.requestPaused", lambda event: initial.set_result(event))
+        await cdp.send(
+            "Fetch.enable", {"patterns": [{"urlPattern": url, "requestStage": "Request"}]}
+        )
+        cdp = await new_cdp_session(probe.page.context, probe.page)
+    paused = asyncio.get_running_loop().create_future()
+    cdp.once("Fetch.requestPaused", lambda event: paused.set_result(event))
+    await cdp.send(
+        "Fetch.enable",
+        {"patterns": [{"urlPattern": url, "requestStage": "Response"}]},
+    )
+    async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+        navigation = tasks.create_task(_navigate_svg(probe, url, entry))
+        if action == "chain":
+            await probe.cdp.send("Fetch.fulfillRequest", {
+                "requestId": (await initial)["requestId"],
+                "responseCode": 200,
+                "responseHeaders": [{"name": "Content-Type", "value": NAVIGATION_SVG_TYPE}],
+                "body": base64.b64encode(NAVIGATION_SVG).decode(),
+            })
+        request = await paused
+        params = {"requestId": request["requestId"]}
+        if read:
+            result = await cdp.send("Fetch.getResponseBody", params)
+            body = result["body"]
+            data = base64.b64decode(body) if result["base64Encoded"] else body.encode("windows-1252")
+            assert_equal(data, NAVIGATION_SVG, "intercepted SVG bytes")
+        params.update(
+            responseCode=200,
+            responseHeaders=[{"name": "Content-Type", "value": "application/octet-stream"}],
+        )
+        if action in ("continue", "chain"):
+            await cdp.send("Fetch.continueResponse", {**params, "responsePhrase": "OK"})
+        else:
+            params["body"] = base64.b64encode(NAVIGATION_SVG).decode()
+            await cdp.send("Fetch.fulfillRequest", params)
+    await cdp.send("Fetch.disable")
+    if cdp is not probe.cdp:
+        await cdp.detach()
+        await probe.cdp.send("Fetch.disable")
+    return navigation.result()
+
+
+async def _svg_navigation(
+    state: SmokeState, *, entry: str, action: str, read: bool
+) -> dict[str, Any]:
+    async with _new_probe(state) as probe:
+        await navigate_cdp(probe.cdp, f"{state.fixture}/navigation-empty")
+        if entry == "frame":
+            await probe.page.evaluate("document.body.append(document.createElement('iframe'))")
+        probe.events.clear()
+        url = f"{state.fixture}/navigation.svg?case={entry}-{action}-{int(read)}"
+        download = action == "fulfill"
+        if download:
+            async with probe.page.expect_download(timeout=10_000) as info:
+                result = await _svg_response(probe, url, entry, action, read)
+            path = await (await info.value).path()
+            assert_equal(Path(path).read_bytes(), NAVIGATION_SVG, "downloaded SVG bytes")
+            if result is not None:
+                _assert_download_result(result, "net::ERR_ABORTED")
+        else:
+            result = await _svg_response(probe, url, entry, action, read)
+            if result is not None:
+                _assert_not_download_or_navigation_error(result)
+
+        response = await _wait_for_document_response(probe, url)
+        mime = "application/octet-stream" if download else "image/svg+xml"
+        _assert_response(response, status=200, mime=mime, url=url)
+        headers = response["params"]["response"]["headers"]
+        content_type = {k.lower(): v for k, v in headers.items()}.get("content-type")
+        exposed = NAVIGATION_SVG_TYPE if action == "direct" else "application/octet-stream"
+        assert_equal(content_type, exposed, "exposed Content-Type")
+        request_id = response["params"]["requestId"]
+
+        def terminals() -> list[dict[str, Any]]:
+            return [
+                event for event in probe.events
+                if event["method"] in {"Network.loadingFailed", "Network.loadingFinished"}
+                and event["params"]["requestId"] == request_id
+            ]
+
+        await wait_until(lambda: bool(terminals()), f"{entry} SVG Network terminal")
+        expected = "Network.loadingFailed" if download else "Network.loadingFinished"
+        assert_equal([event["method"] for event in terminals()], [expected], "SVG terminals")
+        if download:
+            assert_equal(terminals()[0]["params"]["errorText"], "net::ERR_ABORTED", "download")
+        else:
+            await _wait_for_navigation_dcl(probe, response)
+            metadata = response["params"]["response"]
+            assert_equal(metadata["mimeType"], "image/svg+xml", "SVG MIME essence")
+            assert_equal(metadata["charset"], "windows-1252", "original SVG charset")
+            frame_id = response["params"]["frameId"]
+            committed_types = [
+                event["params"]["frame"]["mimeType"]
+                for event in probe.events
+                if event["method"] == "Page.frameNavigated"
+                and event["params"]["frame"]["id"] == frame_id
+                and event["params"]["frame"]["loaderId"] == response["params"]["loaderId"]
+            ]
+            assert_equal(committed_types, ["image/svg+xml"], "committed SVG frame MIME")
+            resource = {"frameId": frame_id, "url": url}
+            try:
+                source = await asyncio.wait_for(
+                    probe.cdp.send("Page.getResourceContent", resource), 5
+                )
+            except PlaywrightError as error:
+                # Chromium may omit iframe or Fetch-fulfilled bodies from its cache.
+                chromium_uncached = (
+                    not is_moli_browser()
+                    and (entry == "frame" or action == "chain")
+                    and str(error).endswith("Content unavailable. Resource was not cached")
+                )
+                if not chromium_uncached:
+                    raise
+            else:
+                expected_source = NAVIGATION_SVG.decode("windows-1252")
+                assert_equal(source["base64Encoded"], False, "SVG source is text")
+                assert_equal(source["content"], expected_source, "SVG source")
+                matches = await probe.cdp.send(
+                    "Page.searchInResource", {**resource, "query": "svg"}
+                )
+                lines = matches["result"]
+                assert_equal([line["lineNumber"] for line in lines], [0], "SVG source search")
+                if is_moli_browser():
+                    assert_equal(lines[0]["lineContent"], expected_source, "SVG search text")
+        document = await probe.page.evaluate(
+            """child => {
+                const doc = child ? document.querySelector('iframe').contentDocument : document;
+                return [doc.contentType, doc.documentElement.localName, doc.querySelector('title')?.textContent];
+            }""",
+            entry == "frame",
+        )
+        retained = "text/html" if entry == "frame" else "text/plain"
+        expected_doc = [retained, "html"] if download else ["image/svg+xml", "svg"]
+        assert_equal(document[:2], expected_doc, "active Document")
+        if not download:
+            assert_equal(document[2], "café", "decoded SVG title")
+        return {
+            "mime": mime,
+            "contentTypeHeader": content_type,
+            "terminal": expected,
+            "document": document,
+        }
+
+
 async def _text_attachment(state: SmokeState) -> dict[str, Any]:
     return await _successful_download(
         state,
@@ -375,43 +568,12 @@ async def _error_status_attachment(state: SmokeState) -> dict[str, Any]:
     async with _new_probe(state) as probe:
         url = f"{state.fixture}/navigation-download-http-error"
         result = await probe.cdp.send("Page.navigate", {"url": url})
-        if result.get("isDownload") is not True:
-            raise SmokeError(f"HTTP-error attachment was not marked as download: {result}")
-        error_text = _required_string(result, "errorText")
-        if not error_text.startswith("net::ERR_"):
-            raise SmokeError(f"unexpected attachment navigation errorText: {error_text}")
+        _assert_download_result(result, "net::ERR_INVALID_RESPONSE")
         response_event = await _wait_for_document_response(probe, url)
         _assert_response(response_event, status=404, mime="text/plain", url=url)
         _assert_request_response_identity(probe.events, response_event, url)
         snapshot = await _active_document_snapshot(probe.cdp)
         return _compact_observation(result, response_event, snapshot)
-
-
-async def _binary_mime(state: SmokeState) -> dict[str, Any]:
-    async with _new_probe(state) as probe:
-        url = f"{state.fixture}/chromium-resource-xhr.bin"
-        result = await probe.cdp.send("Page.navigate", {"url": url})
-        response_event = await _wait_for_document_response(probe, url)
-        _assert_response(
-            response_event,
-            status=200,
-            mime="application/octet-stream",
-            url=url,
-        )
-        snapshot = await _active_document_snapshot(probe.cdp)
-        if result.get("isDownload") is True:
-            _assert_retained_document(snapshot)
-            _assert_no_navigation_dcl(probe.events, response_event)
-            mode = "download"
-        else:
-            if result.get("errorText"):
-                raise SmokeError(f"binary external Document reported an error: {result}")
-            await _wait_for_navigation_dcl(probe, response_event)
-            assert_equal(snapshot.get("href"), url, "binary external Document URL")
-            mode = "external-document"
-        observed = _compact_observation(result, response_event, snapshot)
-        observed["outcome"] = mode
-        return observed
 
 
 async def _http_error_document(state: SmokeState) -> dict[str, Any]:

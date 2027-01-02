@@ -59,7 +59,11 @@ pub(super) fn set_history_activation(
             .as_deref()
             .unwrap_or(&seed.entry.url);
         let from = seed.from.as_ref().filter(|from| {
-            from.url == "about:blank"
+            (from.url == "about:blank"
+                && seed.entry.inherited_origin.is_none()
+                && url::Url::parse(&seed.entry.url).is_ok_and(|url| {
+                    super::navigation_projection::navigation_entry_url_inherits_origin(&url)
+                }))
                 || moli_url::parsed_same_origin(
                     from.inherited_origin.as_deref().unwrap_or(&from.url),
                     origin,

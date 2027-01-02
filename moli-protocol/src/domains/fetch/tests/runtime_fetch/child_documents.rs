@@ -624,8 +624,182 @@ async fn ending_fetch_session_resumes_child_navigation_through_remaining_handler
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn child_frame_can_navigate_again_after_a_failed_attachment() {
+    check_child_attachment_history(&[
+        ("normal", None, Some("normal"), 0),
+        ("bad#target", None, None, 1),
+        ("normal-again", None, Some("normal-again"), 2),
+        ("bad#target", Some("history.back()"), Some("recovered"), 2),
+        (
+            "normal-again",
+            Some("history.forward()"),
+            Some("normal-again"),
+            2,
+        ),
+    ])
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn child_reload_error_splits_the_document_group_and_retries_on_forward() {
+    let reload = r#"
+        const w = document.querySelector('iframe').contentWindow;
+        w.history.pushState({}, '', '/bad');
+        w.addEventListener('pagehide', () => { w.history.scrollRestoration = 'auto'; });
+        w.location.reload();
+        // Synchronizing the outgoing entry must not turn Reload into Attach.
+        w.history.scrollRestoration = 'manual';
+    "#;
+    check_child_attachment_history(&[
+        ("normal", None, Some("normal"), 0),
+        ("bad", Some(reload), None, 1),
+        ("normal", Some("history.back()"), Some("normal"), 1),
+        ("bad", Some("history.forward()"), Some("recovered"), 1),
+    ])
+    .await;
+}
+
+async fn check_child_attachment_history(steps: &[(&str, Option<&str>, Option<&str>, u64)]) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let bad_requests = attempts.clone();
+    let router = Router::new()
+        .route(
+            "/page",
+            get(|| async { axum::response::Html("<iframe></iframe>") }),
+        )
+        .route("/normal", get(|| async { axum::response::Html("normal") }))
+        .route(
+            "/normal-again",
+            get(|| async { axum::response::Html("normal-again") }),
+        )
+        .route(
+            "/bad",
+            get(move || {
+                let first = bad_requests.fetch_add(1, Ordering::SeqCst) == 0;
+                async move {
+                    if first {
+                        (
+                            StatusCode::NOT_FOUND,
+                            [("content-disposition", "attachment; filename=report.html")],
+                            axum::response::Html("failed attachment"),
+                        )
+                    } else {
+                        (
+                            StatusCode::OK,
+                            [("cache-control", "no-store")],
+                            axum::response::Html("recovered"),
+                        )
+                    }
+                }
+            }),
+        );
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let mut ctx = TestContext::new();
+    with_loaded_http_document(&mut ctx, &format!("http://{addr}/page"), "SID-1", "TID-1").await;
+    let frame_id = child_frame_id_for_single_iframe_async(&mut ctx, 37_600).await;
+    enable_runtime_async(&mut ctx, "SID-1", 37_601).await;
+    let mut loaders = std::collections::HashSet::new();
+    let mut initial_length = None;
+    for &(path, operation, expected_body, added_entries) in steps {
+        ctx.sent.clear();
+        let url = format!("http://{addr}/{path}");
+        let assign = format!("document.querySelector('iframe').src = '{url}'");
+        evaluate_script(&mut ctx, 37_602, operation.unwrap_or(&assign)).await;
+        let child_commit = |event: &Value| {
+            event["method"] == "Page.frameNavigated" && event["params"]["frame"]["id"] == frame_id
+        };
+        wait_until_message(&mut ctx, "SID-1", "child commit", child_commit).await;
+        wait_until_frame_stopped_loading(&mut ctx, &frame_id).await;
+        let commit =
+            ctx.take_first_matching("child commit", child_commit)["params"]["frame"].clone();
+        let loader = commit["loaderId"].as_str().unwrap();
+        assert!(loaders.insert(loader.to_owned()));
+        let terminals = terminal_events(&ctx, loader);
+        assert_eq!(terminals.len(), 1, "{path}");
+        if expected_body.is_none() {
+            assert_eq!(terminals[0]["method"], "Network.loadingFailed");
+            assert_eq!(
+                terminals[0]["params"]["errorText"],
+                "net::ERR_INVALID_RESPONSE"
+            );
+            assert_eq!(terminals[0]["params"]["canceled"], false);
+            assert_eq!(commit["url"], NETWORK_ERROR_PAGE_URL);
+            assert_eq!(commit["unreachableUrl"], url);
+            assert_eq!(commit["securityOrigin"], "://");
+            assert_eq!(commit["secureContextType"], "InsecureScheme");
+            assert_eq!(commit["mimeType"], "text/html");
+            assert!(ctx.sent.iter().any(|event| {
+                event["method"] == "Network.responseReceived"
+                    && event["params"]["requestId"] == loader
+                    && event["params"]["response"]["status"] == 404
+            }));
+        } else {
+            assert_eq!(terminals[0]["method"], "Network.loadingFinished");
+            assert_eq!(commit["url"], url);
+            assert!(commit.get("unreachableUrl").is_none());
+        }
+        assert!(!ctx.sent.iter().any(|event| matches!(
+            event["method"].as_str(),
+            Some("Page.downloadWillBegin" | "Browser.downloadWillBegin" | "Page.frameDetached")
+        )));
+        ctx.process_async(json!({"id":37_603,"method":"Page.getFrameTree"}))
+            .await;
+        let tree = take_response_by_id(&mut ctx, 37_603);
+        let child = &tree["result"]["frameTree"]["childFrames"][0]["frame"];
+        for field in [
+            "id",
+            "loaderId",
+            "url",
+            "unreachableUrl",
+            "securityOrigin",
+            "mimeType",
+        ] {
+            assert_eq!(child[field], commit[field], "{path} {field}");
+        }
+        ctx.process_async(json!({
+            "id":37_604,"method":"Runtime.evaluate","sessionId":"SID-1",
+            "params":{
+                "expression":"(() => { const doc = document.querySelector('iframe').contentDocument; return [doc === null, doc?.URL ?? null, doc?.body.textContent ?? null, history.length]; })()",
+                "returnByValue": true
+            }
+        })).await;
+        let result = take_response_by_id(&mut ctx, 37_604);
+        assert!(result["result"].get("exceptionDetails").is_none());
+        let value = &result["result"]["result"]["value"];
+        let length = value[3].as_u64().unwrap();
+        let initial = *initial_length.get_or_insert(length);
+        assert_eq!(
+            value,
+            &json!([
+                expected_body.is_none(),
+                expected_body.map(|_| &url),
+                expected_body,
+                initial + added_entries
+            ]),
+            "{path} {result}"
+        );
+    }
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn child_frame_document_noncommitting_response_finishes_network_once() {
-    for (status, attachment) in [(204, false), (205, false), (200, true)] {
+    for (status, mime, attachment, download) in [
+        (204, "text/html", false, false),
+        (205, "text/html", false, false),
+        (200, "text/html", true, true),
+        (204, "text/html", true, true),
+        (205, "text/html", true, true),
+        (204, "application/octet-stream", false, true),
+        (205, "application/octet-stream", false, true),
+        (204, "image/vnd.acme", false, true),
+        (205, "audio/vnd.acme", false, true),
+        (404, "application/octet-stream", false, false),
+        (500, "text/plain", true, false),
+    ] {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let router = Router::new()
@@ -643,21 +817,27 @@ async fn child_frame_document_noncommitting_response_finishes_network_once() {
                 get(move || async move {
                     let mut response = axum::response::Response::builder()
                         .status(status)
-                        .header(CONTENT_TYPE, "text/html");
+                        .header(CONTENT_TYPE, mime);
                     if attachment {
                         response = response
                             .header("content-disposition", "attachment; filename=test.html");
                     }
-                    response.body(axum::body::Body::empty()).unwrap()
+                    let body = if status >= 400 { "error body" } else { "" };
+                    response.body(axum::body::Body::from(body)).unwrap()
                 }),
             );
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let mut ctx = TestContext::new();
         with_loaded_http_document(&mut ctx, &format!("http://{addr}/page"), "SID-1", "TID-1").await;
-        ctx.with_fixture(|conn| {
-            conn.download_behavior
-                .set_global("deny".to_owned(), None, false)
-        });
+        let root = if status == 200 {
+            ctx.with_fixture(|conn| {
+                conn.download_behavior
+                    .set_global("deny".to_owned(), None, false)
+            });
+            None
+        } else {
+            Some(ctx.allow_downloads(37_499).await)
+        };
         let frame_id = child_frame_id_for_single_iframe_async(&mut ctx, 37_500).await;
         ctx.sent.clear();
         enable_fetch_patterns(&mut ctx, 37_501, json!([{"resourceType": "Document"}])).await;
@@ -675,26 +855,47 @@ async fn child_frame_document_noncommitting_response_finishes_network_once() {
         )
         .await;
         continue_child_document(&mut ctx, 37_504, &paused).await;
-        let expected_terminal = if attachment {
-            "Network.loadingFailed"
-        } else {
-            "Network.loadingFinished"
-        };
         wait_until_message(
             &mut ctx,
             "SID-1",
             "non-committing response terminal",
             |message| {
-                message["method"] == expected_terminal
+                message["method"] == "Network.loadingFailed"
                     && message["params"]["requestId"] == network_id
             },
         )
         .await;
-        if attachment {
-            let terminal = terminal_events(&ctx, &network_id)[0].clone();
-            assert_eq!(terminal["params"]["errorText"], "net::ERR_ABORTED");
-            assert_eq!(terminal["params"]["canceled"], true);
-            wait_until_messages(&mut ctx, "SID-1", "denied child download", |messages| {
+        let terminal = terminal_events(&ctx, &network_id)[0];
+        if status >= 400 {
+            assert_eq!(terminal["params"]["errorText"], "net::ERR_INVALID_RESPONSE");
+            wait_until_message(
+                &mut ctx,
+                "SID-1",
+                "intercepted child error document",
+                |message| {
+                    let frame = &message["params"]["frame"];
+                    message["method"] == "Page.frameNavigated"
+                        && frame["id"] == frame_id
+                        && frame["loaderId"] == network_id
+                        && frame["url"] == NETWORK_ERROR_PAGE_URL
+                        && frame["unreachableUrl"] == format!("http://{addr}/child")
+                },
+            )
+            .await;
+            assert_eq!(terminal_events(&ctx, &network_id).len(), 1);
+            assert!(
+                !ctx.sent
+                    .iter()
+                    .any(|m| m["method"] == "Browser.downloadWillBegin")
+            );
+            assert!(root.unwrap().path().read_dir().unwrap().next().is_none());
+            server.abort();
+            continue;
+        }
+        assert_eq!(terminal["params"]["errorText"], "net::ERR_ABORTED");
+        assert_eq!(terminal["params"]["canceled"], true);
+        if download {
+            wait_until_messages(&mut ctx, "SID-1", "canceled child download", |messages| {
                 let Some(begin) = messages.iter().find(|message| {
                     message["method"] == "Page.downloadWillBegin"
                         && message["params"]["frameId"] == frame_id
@@ -709,6 +910,10 @@ async fn child_frame_document_noncommitting_response_finishes_network_once() {
                 })
             })
             .await;
+            if let Some(root) = root {
+                let name = if attachment { "test.html" } else { "child" };
+                ctx.assert_download(&root, name, None).await;
+            }
         } else {
             assert!(
                 !ctx.sent
@@ -719,7 +924,7 @@ async fn child_frame_document_noncommitting_response_finishes_network_once() {
         assert_eq!(
             terminal_events(&ctx, &network_id).len(),
             1,
-            "{status}, attachment={attachment}"
+            "{status} {mime}, attachment={attachment}"
         );
         assert!(ctx.sent.iter().any(|message| {
             message["method"] == "Network.responseReceived"

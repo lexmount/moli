@@ -521,14 +521,45 @@ impl PageScriptHost {
         runtime.invalidate_document_cookie_cache();
     }
 
+    pub(crate) fn finalize_main_navigation_policy(
+        &mut self,
+        policy: crate::document_runtime::DocumentPolicyContainer,
+    ) -> Option<crate::document_runtime::DocumentOrigin> {
+        let owner = self
+            .current_main_document_task_owner()
+            .expect("a navigation policy requires a committed main Document");
+        let url = self.document_url().clone();
+        let window = self
+            .frame_owner_store
+            .local_windows
+            .get_mut(&owner.local_window_id)
+            .expect("a committed main Document owns a Window");
+        let origin = window
+            .settings
+            .security
+            .finalize_navigation_policy(&url, policy)?;
+        if let Some(loader) = self.document_resource_loader_for_owner(owner) {
+            loader.finalize_navigation_origin(WindowDocumentOwner::Frame(owner), origin.clone());
+            self.refresh_main_document_object_url_access();
+        }
+        Some(origin)
+    }
+
     /// Navigation can finalize the sandbox after creating the initial loader.
     /// Only future requests should use the final Document's storage key and
     /// opaque origin.
     pub(crate) fn refresh_main_document_object_url_access(&mut self) {
-        let Some(mut loader) = self.current_main_document_resource_loader() else {
-            return;
-        };
-        self.bind_document_object_url_access(&mut loader, OwnerDispatchScope::Top);
+        if let Some(loader) = self.current_main_document_resource_loader() {
+            self.refresh_document_object_url_access(loader, OwnerDispatchScope::Top);
+        }
+    }
+
+    pub(super) fn refresh_document_object_url_access(
+        &mut self,
+        mut loader: DocumentResourceLoader,
+        scope: OwnerDispatchScope,
+    ) {
+        self.bind_document_object_url_access(&mut loader, scope);
         self.document_resource_loaders
             .replace_transport_view(loader.fetch_context().owner(), loader);
     }

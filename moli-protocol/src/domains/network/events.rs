@@ -10,7 +10,6 @@ use moli_core::page::{
 };
 use moli_fetch::{RequestLoadMetadata, RequestResourceType, ResourceLoadPriority};
 use moli_protocol_cdp_defs::LocalCdpEvent;
-use moli_web_mime::{mime_charset, response_header_value};
 use serde_json::map::Entry;
 use serde_json::{Value, json};
 use url::Url;
@@ -320,6 +319,7 @@ pub(crate) fn emit_request_will_be_sent(
                         status: redirect_status,
                         status_text: None,
                         response_headers: redirect_headers.to_vec(),
+                        response_mime_type: network_metadata.document_mime.clone(),
                         encoded_data_length: 0,
                         from_cache: redirect_from_cache,
                         response_connection: network_metadata.connection.clone(),
@@ -337,7 +337,7 @@ pub(crate) fn emit_request_will_be_sent(
             status: None,
             status_text: None,
             response_headers: Vec::new(),
-            response_mime_type: None,
+            response_mime_type: Default::default(),
             response_connection: None,
             response_protocol: None,
             encoded_data_length: None,
@@ -406,6 +406,7 @@ pub(crate) fn fetch_subresource_initial_request_network_events(
                 status: redirect.status,
                 status_text: None,
                 response_headers: redirect.headers.clone(),
+                response_mime_type: redirect.network_metadata.document_mime.clone(),
                 encoded_data_length: 0,
                 from_cache: redirect.from_cache,
                 response_connection: redirect.network_metadata.connection.clone(),
@@ -422,7 +423,7 @@ pub(crate) fn fetch_subresource_initial_request_network_events(
         status: None,
         status_text: None,
         response_headers: Vec::new(),
-        response_mime_type: None,
+        response_mime_type: Default::default(),
         response_connection: None,
         response_protocol: None,
         encoded_data_length: None,
@@ -676,7 +677,7 @@ pub(super) fn emit_response_started(
             status: Some(status),
             status_text: status_text.map(str::to_owned),
             response_headers: response_headers.to_vec(),
-            response_mime_type: None,
+            response_mime_type: network_metadata.document_mime.clone(),
             response_connection: network_metadata.connection.clone(),
             response_protocol: network_metadata
                 .negotiated_http_version
@@ -777,7 +778,7 @@ pub(crate) fn emit_loading_finished(
             status: None,
             status_text: None,
             response_headers: Vec::new(),
-            response_mime_type: None,
+            response_mime_type: Default::default(),
             response_connection: None,
             response_protocol: None,
             encoded_data_length: Some(encoded_data_length),
@@ -886,7 +887,7 @@ pub(crate) fn emit_loading_failed(
             status: None,
             status_text: None,
             response_headers: Vec::new(),
-            response_mime_type: None,
+            response_mime_type: Default::default(),
             response_connection: None,
             response_protocol: None,
             encoded_data_length: None,
@@ -926,15 +927,7 @@ pub(crate) fn emit_cdp_network_automation_event(
         }
         AutomationEvent::NetworkResponseStarted(network_event) => {
             let params = {
-                let content_type =
-                    response_header_value(&network_event.response_headers, "content-type");
-                let response_mime_type = network_event
-                    .response_mime_type
-                    .as_deref()
-                    .or(content_type.as_deref())
-                    .unwrap_or_default();
-                let charset = mime_charset(content_type.as_deref().unwrap_or(response_mime_type))
-                    .unwrap_or_default();
+                let (response_mime_type, charset) = network_event.response_mime_and_charset();
                 let response_protocol =
                     network_event.response_protocol.clone().unwrap_or_else(|| {
                         Url::parse(&network_event.url)
@@ -1436,39 +1429,16 @@ pub(crate) fn build_response_payload(
     response_headers: &[(String, Vec<u8>)],
     encoded_data_length: usize,
 ) -> Value {
-    build_response_payload_with_status_text(
-        url,
+    network_redirect_response_payload(&NetworkRedirectResponseEvent {
+        url: url.to_string(),
         status,
-        None,
-        response_headers,
+        status_text: None,
+        response_headers: response_headers.to_vec(),
+        response_mime_type: Default::default(),
         encoded_data_length,
-        false,
-    )
-}
-
-pub(crate) fn build_response_payload_with_status_text(
-    url: &Url,
-    status: u16,
-    status_text: Option<&str>,
-    response_headers: &[(String, Vec<u8>)],
-    encoded_data_length: usize,
-    from_cache: bool,
-) -> Value {
-    let mime_type = response_header_value(response_headers, "content-type").unwrap_or_default();
-    let status_text = status_text.unwrap_or_else(|| http_status_text(status));
-    json!({
-        "url": url.as_str(),
-        "status": status,
-        "statusText": status_text,
-        "headers": headers_as_json_object(response_headers),
-        "mimeType": mime_type,
-        "charset": mime_charset(&mime_type).unwrap_or_default(),
-        "connectionReused": false,
-        "connectionId": 0,
-        "encodedDataLength": encoded_data_length,
-        "fromDiskCache": from_cache,
-        "securityState": "secure",
-        "protocol": response_protocol_for_url(url),
+        from_cache: false,
+        response_connection: None,
+        response_protocol: None,
     })
 }
 
@@ -1547,41 +1517,33 @@ fn resource_timing(timing: &moli_fetch::NetworkResponseTiming, reused: bool) -> 
 }
 
 fn network_redirect_response_payload(response: &NetworkRedirectResponseEvent) -> Value {
-    if let Ok(url) = Url::parse(&response.url) {
-        let mut payload = build_response_payload_with_status_text(
-            &url,
-            response.status,
-            response.status_text.as_deref(),
-            &response.response_headers,
-            response.encoded_data_length,
-            response.from_cache,
-        );
-        if let Some(protocol) = response.response_protocol.as_ref() {
-            payload["protocol"] = json!(protocol);
-        }
-        apply_connection_metadata(&mut payload, response.response_connection.as_deref());
-        return payload;
-    }
-    let mime_type =
-        response_header_value(&response.response_headers, "content-type").unwrap_or_default();
+    let (mime_type, charset) = response.response_mime_and_charset();
+    let url = Url::parse(&response.url).ok();
+    let protocol = response
+        .response_protocol
+        .as_deref()
+        .or_else(|| url.as_ref().map(response_protocol_for_url))
+        .unwrap_or_default();
     let status_text = response
         .status_text
         .as_deref()
         .unwrap_or_else(|| http_status_text(response.status));
-    json!({
+    let mut payload = json!({
         "url": response.url,
         "status": response.status,
         "statusText": status_text,
         "headers": headers_as_json_object(&response.response_headers),
         "mimeType": mime_type,
-        "charset": mime_charset(&mime_type).unwrap_or_default(),
+        "charset": charset,
         "connectionReused": false,
         "connectionId": 0,
         "encodedDataLength": response.encoded_data_length,
         "fromDiskCache": response.from_cache,
         "securityState": "secure",
-        "protocol": "",
-    })
+        "protocol": protocol,
+    });
+    apply_connection_metadata(&mut payload, response.response_connection.as_deref());
+    payload
 }
 
 fn response_protocol_for_url(url: &Url) -> &str {
@@ -2308,7 +2270,7 @@ mod tests {
                 status: None,
                 status_text: None,
                 response_headers: Vec::new(),
-                response_mime_type: None,
+                response_mime_type: Default::default(),
                 response_connection: None,
                 response_protocol: None,
                 encoded_data_length: None,

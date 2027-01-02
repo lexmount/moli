@@ -94,6 +94,7 @@ pub fn response_headers_indicate_binary_document(headers: &[(String, Vec<u8>)]) 
         .is_some_and(is_binary_document_mime_type)
 }
 
+/// Selects raw bytes for the document fetch API, including renderable images.
 pub fn response_headers_indicate_raw_document(headers: &[(String, Vec<u8>)]) -> bool {
     response_headers_indicate_attachment_download(headers)
         || response_headers_indicate_binary_document(headers)

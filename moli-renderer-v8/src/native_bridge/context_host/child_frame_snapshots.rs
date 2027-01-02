@@ -1,6 +1,9 @@
+use std::sync::Arc;
+
 use serde::Serialize;
 use url::Url;
 
+use crate::document_response_decoder::DecodedDocument;
 use crate::document_runtime::DocumentPolicyContainer;
 
 mod detached;
@@ -17,6 +20,8 @@ pub(crate) struct ChildBrowsingContextFrameSnapshot {
     pub(crate) name: Option<String>,
     pub(crate) owner_element_id: Option<String>,
     pub(crate) url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) unreachable_url: Option<String>,
     pub(crate) content_type: String,
     pub(crate) storage_key: String,
     #[serde(default)]
@@ -44,38 +49,34 @@ pub(crate) struct DetachedChildBrowsingContextDocumentSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ChildBrowsingContextSnapshot {
     pub(crate) url: Url,
+    pub(crate) unreachable_url: Option<String>,
     pub(crate) fallback_base_url: Option<Url>,
-    pub(crate) markup: String,
+    /// Reparsed snapshots share the original source, including XML decoding errors.
+    pub(crate) document: Arc<DecodedDocument>,
     pub(crate) resource_was_cached: bool,
     pub(crate) content_type: Option<String>,
-    pub(crate) character_set: String,
     pub(crate) policy_container: DocumentPolicyContainer,
 }
 
 impl ChildBrowsingContextSnapshot {
-    pub(crate) fn new(url: Url, markup: String, content_type: Option<String>) -> Self {
-        Self::with_character_set(url, markup, content_type, "UTF-8")
-    }
-
-    pub(crate) fn with_character_set(
-        url: Url,
-        markup: String,
-        content_type: Option<String>,
-        character_set: impl Into<String>,
-    ) -> Self {
+    pub(crate) fn new(url: Url, document: DecodedDocument, content_type: Option<String>) -> Self {
         Self {
             url,
+            unreachable_url: None,
             fallback_base_url: None,
-            markup,
+            document: Arc::new(document),
             resource_was_cached: false,
             content_type,
-            character_set: character_set.into(),
             policy_container: DocumentPolicyContainer::default(),
         }
     }
 
     pub(crate) fn html(url: Url, markup: String) -> Self {
-        Self::new(url, markup, Some("text/html".to_owned()))
+        Self::new(
+            url,
+            DecodedDocument::from_utf8(markup),
+            Some("text/html".to_owned()),
+        )
     }
 
     pub(crate) fn about_blank(fallback_base_url: Url) -> Self {

@@ -1067,7 +1067,7 @@ impl TargetRuntimeSlot {
         loader: String,
         state: &moli_core::RendererPageNavigationState,
     ) -> Option<()> {
-        if self.has_pending_document_navigation() {
+        if !self.page_slot.can_adopt_viewport_document(state.document) {
             return None;
         }
         let page = self.page_slot.loaded_page_mut()?;

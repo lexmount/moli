@@ -2,6 +2,9 @@ use super::fulfilled_redirects::{command, session_command};
 use super::*;
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
+#[path = "unified_navigation/held_response.rs"]
+mod held_response;
+
 #[tokio::test(flavor = "multi_thread")]
 async fn fulfilled_main_navigation_redirect_pauses_destination_before_transport() {
     let hits = Arc::new(AtomicUsize::new(0));
@@ -99,6 +102,331 @@ async fn fulfilled_main_navigation_redirect_pauses_destination_before_transport(
         assert_eq!(hits.load(Ordering::SeqCst), 0);
     }
     server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fulfilled_http_error_download_reports_response_before_failure() {
+    let mut ctx = TestContext::new();
+    let url = "http://example.test/missing";
+    let paused = pause_main_fetch_navigation(&mut ctx, url).await;
+    let network_id = &paused["params"]["networkId"];
+    let root = ctx.allow_downloads(5).await;
+    command(
+        &mut ctx,
+        4,
+        "Fetch.fulfillRequest",
+        json!({
+            "requestId": paused["params"]["requestId"],
+            "responseCode": 404,
+            "responseHeaders": [{"name": "Content-Disposition", "value": "attachment"}],
+            "body": STANDARD.encode("missing"),
+        }),
+    )
+    .await;
+    wait_until_scheduler_message(&mut ctx, "error document completion", |event| {
+        event["method"] == "Network.loadingFinished" && event["params"]["requestId"] == *network_id
+    })
+    .await;
+    let reply = take_response_by_id(&mut ctx, 3);
+    assert_eq!(reply["result"]["isDownload"], true, "{reply}");
+    assert_eq!(reply["result"]["errorText"], "net::ERR_INVALID_RESPONSE");
+    let expected = [
+        "Network.requestWillBeSent",
+        "Network.responseReceived",
+        "Network.loadingFailed",
+        "Network.loadingFinished",
+    ];
+    let events = ctx
+        .sent
+        .iter()
+        .filter(|event| {
+            event["params"]["requestId"] == *network_id
+                && event["method"]
+                    .as_str()
+                    .is_some_and(|method| expected.contains(&method))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        events
+            .iter()
+            .map(|event| event["method"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        expected
+    );
+    let response = &events[1]["params"]["response"];
+    assert_eq!(response["url"], url);
+    assert_eq!(response["status"], 404);
+    assert_eq!(response["headers"]["Content-Disposition"], "attachment");
+    assert_eq!(
+        events[2]["params"]["errorText"],
+        "net::ERR_INVALID_RESPONSE"
+    );
+    assert!(
+        !ctx.sent
+            .iter()
+            .any(|event| event["method"] == "Browser.downloadWillBegin")
+    );
+    assert!(root.path().read_dir().unwrap().next().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fulfilled_no_content_download_is_canceled() {
+    for (status, name, value) in [
+        (204, "Content-Disposition", "attachment"),
+        (205, "Content-Disposition", "attachment"),
+        (204, "Content-Type", "application/octet-stream"),
+        (205, "Content-Type", "application/octet-stream"),
+    ] {
+        let mut ctx = TestContext::new();
+        let paused = pause_main_fetch_navigation(&mut ctx, "http://example.test/file").await;
+        let root = ctx.allow_downloads(5).await;
+        ctx.process_async(json!({
+            "id": 4, "method": "Fetch.fulfillRequest", "sessionId": "SID-1",
+            "params": {
+                "requestId": paused["params"]["requestId"],
+                "responseCode": status,
+                "responseHeaders": [{"name": name, "value": value}],
+                "body": "",
+            },
+        }))
+        .await;
+        ctx.expect_result(4, json!({}), Some("SID-1"));
+        wait_until_scheduler_message(&mut ctx, "download result", |message| message["id"] == 3)
+            .await;
+        let reply = take_response_by_id(&mut ctx, 3);
+        assert_eq!(reply["result"]["isDownload"], true, "{status}: {reply}");
+        ctx.assert_download(&root, "file", None).await;
+    }
+}
+
+#[tokio::test]
+async fn continued_navigation_uses_original_mime_and_final_disposition_with_or_without_capture() {
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            for status in [
+                StatusCode::OK,
+                StatusCode::NO_CONTENT,
+                StatusCode::RESET_CONTENT,
+            ] {
+                for capture in [false, true] {
+                    check_continued_navigation(status, capture, "image/svg+xml", true).await;
+                    check_continued_navigation(status, capture, "image/svg+xml", false).await;
+                    check_continued_navigation(status, capture, "application/octet-stream", false)
+                        .await;
+                }
+            }
+        })
+        .await;
+}
+
+async fn check_continued_navigation(
+    status: StatusCode,
+    capture: bool,
+    mime: &'static str,
+    attachment: bool,
+) {
+    let binary = mime == "application/octet-stream";
+    let download = binary || attachment;
+    let document = !download && status == StatusCode::OK;
+    let gate_body = !capture && !document;
+    const SVG: &str = r#"<svg xmlns="http://www.w3.org/2000/svg"><title>figure</title></svg>"#;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/figure.svg", listener.local_addr().unwrap());
+    let (release, body) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let _ = stream.read(&mut [0; 2048]).await.unwrap();
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            SVG.len()
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        if !gate_body || body.await.is_ok() {
+            let _ = stream.write_all(SVG.as_bytes()).await;
+        }
+    });
+
+    let mut ctx = TestContext::new();
+    ctx.enable_background_navigation_scheduler_for_test();
+    let pause = pause_main_navigation_with_fetch(
+        &mut ctx,
+        &url,
+        json!({
+            "patterns": [{"requestStage": "Response", "resourceType": "Document"}],
+        }),
+    )
+    .await;
+    let root = ctx.allow_downloads(6).await;
+    assert_eq!(pause["params"]["responseStatusCode"], 200);
+    let request = &pause["params"]["requestId"];
+    if capture {
+        ctx.process_and_wait_for_response_async(json!({
+            "id": 4, "method": "Fetch.getResponseBody", "sessionId": "SID-1",
+            "params": {"requestId": request},
+        }))
+        .await;
+        let captured = take_response_by_id(&mut ctx, 4);
+        let result = &captured["result"];
+        let body = result["body"].as_str().unwrap();
+        if result["base64Encoded"] == true {
+            assert_eq!(STANDARD.decode(body).unwrap(), SVG.as_bytes());
+        } else {
+            assert_eq!(body, SVG);
+        }
+    }
+    let headers = if attachment {
+        json!([{"name": "Content-Disposition", "value": "attachment; filename=figure.svg"}])
+    } else {
+        let replacement = if binary {
+            "image/svg+xml"
+        } else {
+            "application/octet-stream"
+        };
+        json!([{"name": "Content-Type", "value": replacement}])
+    };
+    ctx.process_and_wait_for_response_async(json!({
+        "id": 5, "method": "Fetch.continueResponse", "sessionId": "SID-1",
+        "params": {
+            "requestId": request, "responseCode": status.as_u16(),
+            "responsePhrase": status.canonical_reason().unwrap(),
+            "responseHeaders": headers,
+        }
+    }))
+    .await;
+    ctx.expect_result(5, json!({}), Some("SID-1"));
+    wait_until_scheduler_message(&mut ctx, "download result", |message| message["id"] == 3).await;
+    let reply = take_response_by_id(&mut ctx, 3);
+    assert!(reply["error"].is_null(), "{reply}");
+    if document {
+        assert_ne!(reply["result"]["isDownload"], true);
+        assert!(reply["result"]["errorText"].is_null(), "{reply}");
+    } else {
+        assert_eq!(
+            reply["result"]["isDownload"], download,
+            "{status} {mime}: {reply}"
+        );
+        assert_eq!(reply["result"]["errorText"], "net::ERR_ABORTED");
+    }
+    // A streaming transfer must outlive the aborted document navigation.
+    if gate_body {
+        release.send(()).unwrap();
+    }
+    if document {
+        wait_until_frame_stopped_loading(&mut ctx, "TID-1").await;
+        ctx.process_async(json!({
+            "id": 7, "method": "Runtime.evaluate", "sessionId": "SID-1",
+            "params": {"expression": "[document.contentType, document.documentElement.namespaceURI]", "returnByValue": true}
+        })).await;
+        assert_eq!(
+            take_response_by_id(&mut ctx, 7)["result"]["result"]["value"],
+            json!(["image/svg+xml", "http://www.w3.org/2000/svg"])
+        );
+    }
+    if download {
+        ctx.assert_download(
+            &root,
+            "figure.svg",
+            (status == StatusCode::OK).then_some(SVG.as_bytes()),
+        )
+        .await;
+    }
+    server.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn attachment_redirect_advances_before_body_eof() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let start = format!("http://{addr}/redirect");
+    let destination = format!("http://{addr}/destination");
+    let (release, body) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let _ = stream.read(&mut [0; 2048]).await.unwrap();
+        stream
+            .write_all(
+                b"HTTP/1.1 302 Found\r\nLocation: /destination\r\n\
+                  Content-Disposition: attachment\r\nContent-Type: image/svg+xml; charset=windows-1252\r\nContent-Length: 64\r\nConnection: close\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        let _ = body.await;
+    });
+    tokio::task::LocalSet::new()
+        .run_until(async {
+            let mut ctx = TestContext::new();
+            ctx.enable_background_navigation_scheduler_for_test();
+            let response = pause_main_navigation_with_fetch(
+                &mut ctx,
+                &start,
+                json!({"patterns": [
+                    {"urlPattern": "*/redirect", "requestStage": "Response"},
+                    {"urlPattern": "*/destination", "requestStage": "Request"},
+                ]}),
+            )
+            .await;
+            assert_eq!(response["params"]["responseStatusCode"], 302);
+            command(
+                &mut ctx,
+                4,
+                "Fetch.continueResponse",
+                json!({
+                    "requestId": response["params"]["requestId"],
+                    "responseCode": 302,
+                    "responsePhrase": "Found",
+                    "responseHeaders": [
+                        {"name": "Content-Type", "value": "text/html; charset=utf-8"},
+                        {"name": "Content-Disposition", "value": "attachment"},
+                        {"name": "Location", "value": "/destination"},
+                    ],
+                }),
+            )
+            .await;
+            let paused = wait_for_main_redirect_pause(&mut ctx, &destination).await;
+            assert_eq!(
+                paused["params"]["networkId"],
+                response["params"]["networkId"]
+            );
+            let request =
+                network_request_announced_before_fetch_pause_for_destination(&ctx, &destination);
+            assert_eq!(request["params"]["redirectResponse"]["status"], 302);
+            let redirect = &request["params"]["redirectResponse"];
+            assert_eq!(redirect["url"], start);
+            assert_eq!(redirect["mimeType"], "image/svg+xml");
+            assert_eq!(redirect["charset"], "windows-1252");
+            assert_eq!(
+                redirect["headers"]["Content-Type"],
+                "text/html; charset=utf-8"
+            );
+            command(
+                &mut ctx,
+                5,
+                "Fetch.fulfillRequest",
+                json!({
+                    "requestId": paused["params"]["requestId"],
+                    "responseCode": 200,
+                    "responseHeaders": [{"name": "Content-Type", "value": "text/html"}],
+                    "body": STANDARD.encode("<title>destination</title>"),
+                }),
+            )
+            .await;
+            wait_until_frame_stopped_loading(&mut ctx, "TID-1").await;
+            let reply = take_response_by_id(&mut ctx, 3);
+            assert!(reply["error"].is_null(), "{reply}");
+            assert_ne!(reply["result"]["isDownload"], true, "{reply}");
+            assert!(reply["result"]["errorText"].is_null(), "{reply}");
+            let mut responses = ctx.sent.iter().filter(|event| {
+                event["method"] == "Network.responseReceived"
+                    && event["params"]["requestId"] == paused["params"]["networkId"]
+            });
+            let final_response = &responses.next().unwrap()["params"]["response"];
+            assert_eq!(final_response["url"], destination);
+            assert_eq!(final_response["status"], 200);
+            assert!(responses.next().is_none());
+        })
+        .await;
+    release.send(()).unwrap();
+    server.await.unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -783,15 +1111,19 @@ async fn request_stage_no_content_navigation_publishes_network_metadata_once() {
 }
 
 async fn pause_main_fetch_navigation(ctx: &mut TestContext, url: &str) -> Value {
+    pause_main_navigation_with_fetch(ctx, url, json!({})).await
+}
+
+async fn pause_main_navigation_with_fetch(
+    ctx: &mut TestContext,
+    url: &str,
+    params: Value,
+) -> Value {
     ctx.with_fixture(|conn| {
         conn.install_browser_context_fixture_for_test(attached_browser_context());
     });
-    ctx.process_async(json!({"id": 1, "method": "Network.enable", "sessionId": "SID-1"}))
-        .await;
-    ctx.expect_result(1, json!({}), Some("SID-1"));
-    ctx.process_async(json!({"id": 2, "method": "Fetch.enable", "sessionId": "SID-1"}))
-        .await;
-    ctx.expect_result(2, json!({}), Some("SID-1"));
+    command(ctx, 1, "Network.enable", json!({})).await;
+    command(ctx, 2, "Fetch.enable", params).await;
     ctx.process_async(json!({
         "id": 3, "method": "Page.navigate", "sessionId": "SID-1", "params": {"url": url},
     }))
@@ -838,6 +1170,52 @@ enum NavigationEntry {
     Popup,
 }
 
+async fn begin_intercepted_navigation(
+    ctx: &mut TestContext,
+    entry: NavigationEntry,
+    url: &str,
+    pattern: Value,
+) -> String {
+    enable_runtime_async(ctx, "SID-1", 41_000).await;
+    let session = if matches!(entry, NavigationEntry::Popup) {
+        ctx.enable_background_navigation_scheduler_for_test();
+        ctx.process_async(json!({"id":41_001,"method":"Target.setAutoAttach",
+            "params":{"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true}}))
+            .await;
+        ctx.expect_result(41_001, json!({}), None);
+        let (_, session) = open_auto_attached_popup_from_session(ctx, 41_002, "SID-1", url).await;
+        ctx.process_async(json!({"id":41_003,"method":"Network.enable","sessionId":session}))
+            .await;
+        ctx.expect_result(41_003, json!({}), Some(&session));
+        ctx.process_async(json!({"id":41_004,"method":"Page.enable","sessionId":session}))
+            .await;
+        ctx.expect_result(41_004, json!({}), Some(&session));
+        session
+    } else {
+        "SID-1".to_owned()
+    };
+    ctx.sent.clear();
+    ctx.process_async(
+        json!({"id":41_005,"method":"Fetch.enable","sessionId":session,
+        "params":{"patterns":[pattern]}}),
+    )
+    .await;
+    ctx.expect_result(41_005, json!({}), Some(&session));
+    let (method, params) = match entry {
+        NavigationEntry::Main => ("Page.navigate", json!({"url":url})),
+        NavigationEntry::Frame => (
+            "Runtime.evaluate",
+            json!({
+                "expression": format!("document.querySelector('iframe').src = {url:?}")
+            }),
+        ),
+        NavigationEntry::Popup => ("Runtime.runIfWaitingForDebugger", json!({})),
+    };
+    ctx.process_async(json!({"id":41_006,"method":method,"sessionId":session,"params":params}))
+        .await;
+    session
+}
+
 async fn navigation_redirect_contract(entry: NavigationEntry, fail: bool) {
     let hits = Arc::new(AtomicUsize::new(0));
     let observed_hits = hits.clone();
@@ -873,39 +1251,15 @@ async fn navigation_redirect_contract(entry: NavigationEntry, fail: bool) {
     let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let mut ctx = TestContext::new();
     with_loaded_http_document(&mut ctx, &format!("http://{addr}/page"), "SID-1", "TID-1").await;
-    enable_runtime_async(&mut ctx, "SID-1", 41_000).await;
     let redirect = format!("http://{addr}/redirect");
     let destination = format!("http://{addr}/destination");
-    let session = if matches!(entry, NavigationEntry::Popup) {
-        ctx.enable_background_navigation_scheduler_for_test();
-        ctx.process_async(json!({"id":41_001,"method":"Target.setAutoAttach",
-            "params":{"autoAttach":true,"waitForDebuggerOnStart":true,"flatten":true}}))
-            .await;
-        ctx.expect_result(41_001, json!({}), None);
-        let (_, session) =
-            open_auto_attached_popup_from_session(&mut ctx, 41_002, "SID-1", &redirect).await;
-        ctx.process_async(json!({"id":41_003,"method":"Network.enable","sessionId":session}))
-            .await;
-        ctx.expect_result(41_003, json!({}), Some(&session));
-        ctx.process_async(json!({"id":41_004,"method":"Page.enable","sessionId":session}))
-            .await;
-        ctx.expect_result(41_004, json!({}), Some(&session));
-        session
-    } else {
-        "SID-1".to_owned()
-    };
-    ctx.sent.clear();
-    ctx.process_async(
-        json!({"id":41_005,"method":"Fetch.enable","sessionId":session,
-        "params":{"patterns":[{"urlPattern":"*/destination","resourceType":"Document"}]}}),
+    let session = begin_intercepted_navigation(
+        &mut ctx,
+        entry,
+        &redirect,
+        json!({"urlPattern":"*/destination","resourceType":"Document"}),
     )
     .await;
-    ctx.expect_result(41_005, json!({}), Some(&session));
-    match entry {
-        NavigationEntry::Main => ctx.process_async(json!({"id":41_006,"method":"Page.navigate","sessionId":session,"params":{"url":redirect}})).await,
-        NavigationEntry::Frame => ctx.process_async(json!({"id":41_006,"method":"Runtime.evaluate","sessionId":session,"params":{"expression":"document.querySelector('iframe').src = '/redirect'"}})).await,
-        NavigationEntry::Popup => ctx.process_async(json!({"id":41_006,"method":"Runtime.runIfWaitingForDebugger","sessionId":session})).await,
-    }
     crate::testing::wait_until_scheduler_message(
         &mut ctx,
         "destination redirect must pause for every navigation entry",

@@ -91,9 +91,17 @@ pub(super) fn admit_browser_owner_action(
             url,
             commit,
             position,
+            entry,
         } => {
             if conn.target_page_output_residence_is_current(page?) {
-                conn.record_viewport_history_commit(owner, source_document, &url, commit, position);
+                conn.record_viewport_history_commit(
+                    owner,
+                    source_document,
+                    &url,
+                    commit,
+                    position,
+                    entry,
+                );
             }
         }
         RendererOwnerAction::SessionHistoryUpdate { update, .. } => {

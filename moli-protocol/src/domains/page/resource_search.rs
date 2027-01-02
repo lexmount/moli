@@ -153,7 +153,7 @@ pub(super) fn try_start_resource_command(
         .map(|resource| RendererMainDocumentResource {
             frame_id: resource.frame_id,
             url: resource.url,
-            response_headers: resource.response_headers,
+            document_mime: resource.document_mime,
             from_cache: resource.from_cache,
             body: resource
                 .body

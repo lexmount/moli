@@ -22,7 +22,9 @@ pub(in crate::native_bridge) fn update_iframe_snapshot_navigation(
         return;
     }
 
-    if !runtime.child_browsing_context_is_live(handle) {
+    if !runtime.child_browsing_context_is_live(handle)
+        || !runtime.frame_owner_attribute_requires_child_refresh(handle, "src")
+    {
         return;
     }
 

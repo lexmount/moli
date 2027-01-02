@@ -332,7 +332,7 @@ async fn websocket_bidi_navigation_started_matches_network_and_result() {
             }
             assert!(
                 positions.windows(2).all(|p| p[0] < p[1]),
-                "navigation event order: {messages:?}"
+                "attached={attached}, id={id}, navigation event order: {messages:?}"
             );
         }
         socket.close(None).await.unwrap();

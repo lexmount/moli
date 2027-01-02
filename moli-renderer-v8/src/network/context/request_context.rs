@@ -1,3 +1,4 @@
+use crate::document_runtime::DocumentOrigin;
 use url::Url;
 
 use crate::native_bridge::WindowDocumentOwner;
@@ -17,29 +18,37 @@ pub(crate) struct DocumentFetchContext {
     owner: WindowDocumentOwner,
     document_url: Url,
     base_url: Url,
-    origin: Box<str>,
-    sandboxed_origin: bool,
+    origin: DocumentOrigin,
 }
 
 impl DocumentFetchContext {
-    pub(crate) fn new(
+    pub(crate) fn committed(
         owner: WindowDocumentOwner,
         document_url: Url,
         base_url: Url,
-        origin: impl Into<Box<str>>,
+        origin: DocumentOrigin,
     ) -> Self {
         Self {
             owner,
             document_url,
             base_url,
-            origin: origin.into(),
-            sandboxed_origin: false,
+            origin,
         }
     }
 
-    pub(crate) fn with_sandboxed_origin(mut self, sandboxed: bool) -> Self {
-        self.sandboxed_origin = sandboxed;
-        self
+    #[cfg(test)]
+    pub(crate) fn new(
+        owner: WindowDocumentOwner,
+        document_url: Url,
+        base_url: Url,
+        origin: impl AsRef<str>,
+    ) -> Self {
+        Self::committed(
+            owner,
+            document_url,
+            base_url,
+            DocumentOrigin::resolve(Default::default(), origin.as_ref()),
+        )
     }
 
     /// document.open() replaces the Document, retaining the Window's origin.
@@ -57,8 +66,12 @@ impl DocumentFetchContext {
         }
     }
 
+    pub(super) fn set_committed_origin(&mut self, origin: DocumentOrigin) {
+        self.origin = origin;
+    }
+
     pub(super) fn has_sandboxed_origin(&self) -> bool {
-        self.sandboxed_origin
+        matches!(self.origin, DocumentOrigin::Sandboxed)
     }
 
     pub(crate) fn owner(&self) -> WindowDocumentOwner {
@@ -74,15 +87,11 @@ impl DocumentFetchContext {
     }
 
     pub(crate) fn origin(&self) -> &str {
-        if self.sandboxed_origin {
-            "null"
-        } else {
-            &self.origin
-        }
+        self.origin.serialized()
     }
 
     pub(crate) fn request_origin(&self) -> moli_url::WebOrigin {
-        moli_url::WebOrigin::from_serialized(self.origin())
+        self.origin.web_origin().clone()
     }
 
     pub(crate) fn subresource_environment(

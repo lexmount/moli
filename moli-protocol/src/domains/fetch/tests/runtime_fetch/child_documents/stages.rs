@@ -210,6 +210,7 @@ async fn child_document_response_stage_actions_settle_once() {
         "disable",
         "remove",
         "stream",
+        "change-mime",
         "ignore",
     ] {
         let hits = Arc::new(AtomicUsize::new(0));
@@ -243,13 +244,25 @@ async fn child_document_response_stage_actions_settle_once() {
                         "method":"Fetch.takeResponseBodyAsStream","params":{"requestId":request_id}})).await;
                     let response = take_response_by_id(&mut ctx, 40_203);
                     let handle = response["result"]["stream"].as_str().expect("body stream");
-                    ctx.process_async(json!({"id":40_204,"sessionId":"SID-1","method":"IO.read",
-                        "params":{"handle":handle}}))
+                    let mut body = String::new();
+                    let mut read_id = 40_210;
+                    loop {
+                        ctx.process_async(
+                            json!({"id":read_id,"sessionId":"SID-1","method":"IO.read",
+                            "params":{"handle":handle}}),
+                        )
                         .await;
-                    let body = take_response_by_id(&mut ctx, 40_204);
-                    assert_eq!(body["result"]["data"], "<!doctype html><body>child</body>");
-                    assert_eq!(body["result"]["base64Encoded"], false);
-                    assert_eq!(body["result"]["eof"], true);
+                        let chunk = take_response_by_id(&mut ctx, read_id);
+                        assert_eq!(chunk["result"]["base64Encoded"], false);
+                        let data = chunk["result"]["data"].as_str().unwrap();
+                        body.push_str(data);
+                        if chunk["result"]["eof"].as_bool().unwrap() {
+                            break;
+                        }
+                        assert!(!data.is_empty());
+                        read_id += 1;
+                    }
+                    assert_eq!(body, "<!doctype html><body>child</body>");
                     ctx.process_async(json!({"id":40_205,"sessionId":"SID-1","method":"IO.close",
                         "params":{"handle":handle}}))
                         .await;
@@ -266,8 +279,12 @@ async fn child_document_response_stage_actions_settle_once() {
             "remove" => {
                 json!({"method":"Runtime.evaluate","params":{"expression":"document.querySelector('iframe').remove()"}})
             }
-            "ignore" => json!({"method":"Fetch.continueResponse","params":{"requestId":request_id,
-                "responseCode":204,"responsePhrase":"No Content","responseHeaders":[]}}),
+            "change-mime" | "ignore" => {
+                json!({"method":"Fetch.continueResponse","params":{"requestId":request_id,
+                "responseCode": if action == "ignore" {204} else {200},
+                "responsePhrase": if action == "ignore" {"No Content"} else {"OK"},
+                "responseHeaders":[{"name":"Content-Type", "value":"application/octet-stream"}]}})
+            }
             _ => unreachable!(),
         };
         let mut command = command;
@@ -287,13 +304,29 @@ async fn child_document_response_stage_actions_settle_once() {
         assert_eq!(events.len(), 1, "{action}: {events:?}");
         assert_eq!(
             events[0]["method"],
-            if matches!(action, "fail" | "remove") {
+            if matches!(action, "fail" | "remove" | "ignore") {
                 "Network.loadingFailed"
             } else {
                 "Network.loadingFinished"
             },
             "{action}"
         );
+        if matches!(action, "change-mime" | "ignore") {
+            let response = ctx
+                .sent
+                .iter()
+                .find(|message| {
+                    message["method"] == "Network.responseReceived"
+                        && message["params"]["requestId"] == network_id
+                })
+                .expect("continued Document response");
+            let response = &response["params"]["response"];
+            assert_eq!(response["mimeType"], "text/html");
+            assert_eq!(
+                response["headers"]["Content-Type"],
+                "application/octet-stream"
+            );
+        }
         match action {
             "remove" => {
                 let pending = pending_fetch_diagnostics(&ctx);
@@ -310,6 +343,12 @@ async fn child_document_response_stage_actions_settle_once() {
             }
             "fail" => {}
             "ignore" => {
+                assert_eq!(events[0]["params"]["errorText"], "net::ERR_ABORTED");
+                assert!(
+                    !ctx.sent
+                        .iter()
+                        .any(|m| m["method"] == "Page.downloadWillBegin")
+                );
                 evaluate_until_value_async(
                     &mut ctx,
                     "SID-1",

@@ -2,6 +2,7 @@ use super::super::{
     ChildBrowsingContextBootstrap, ChildBrowsingContextNavigationRequest,
     NavigationHistoryEntrySeed, PageScriptHost,
 };
+use crate::context_bootstrap::LocationNavigationKind;
 use crate::document_runtime::DomHandle;
 use url::Url;
 
@@ -127,18 +128,48 @@ impl PageScriptHost {
         resolved_url: &str,
         replace_current: bool,
     ) -> bool {
-        let download_policy = self.capture_child_navigation_download_policy(scope, handle);
         let Some(url) = self.child_navigation_target_url(handle, resolved_url) else {
             return false;
         };
+        let kind = if replace_current {
+            LocationNavigationKind::Replace
+        } else {
+            LocationNavigationKind::Assign
+        };
+        self.queue_child_location_navigation(scope, handle, url, kind, None)
+    }
+
+    pub(crate) fn queue_child_location_navigation(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        handle: DomHandle,
+        url: Url,
+        kind: LocationNavigationKind,
+        file_source: Option<crate::runtime::RendererNavigationInitiator>,
+    ) -> bool {
+        let download_policy = self.capture_child_navigation_download_policy(scope, handle);
         self.reject_replaced_service_worker_child_client_navigation(
             handle,
             "The navigation was canceled.".to_owned(),
         );
-        if let Some(entry) = self.child_browsing_contexts.get_mut(&handle) {
-            entry.apply_queued_navigation_to_entry_seed(&url, replace_current);
-        }
-        let queued = self.queue_child_browsing_context_navigation_to_url(handle, &url);
+        let Some(entry) = self.child_browsing_contexts.get_mut(&handle) else {
+            return false;
+        };
+        entry.apply_queued_navigation_to_entry_seed(&url, kind);
+        let queued = if let Some(initiator) = file_source {
+            self.queue_child_browsing_context_navigation_request(
+                handle,
+                ChildBrowsingContextNavigationRequest {
+                    url,
+                    method: "GET".to_owned(),
+                    body: None,
+                    request_headers: Vec::new(),
+                    initiator,
+                },
+            )
+        } else {
+            self.queue_child_browsing_context_navigation_to_url(handle, &url)
+        };
         self.remember_child_navigation_download_policy(handle, download_policy, queued)
     }
 
@@ -153,25 +184,6 @@ impl PageScriptHost {
             return false;
         };
         let queued = self.queue_child_browsing_context_navigation_to_url(handle, &url);
-        self.remember_child_navigation_download_policy(handle, download_policy, queued)
-    }
-
-    pub(crate) fn queue_child_file_navigation_without_seed_update(
-        &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
-        handle: DomHandle,
-        url: Url,
-        initiator: crate::runtime::RendererNavigationInitiator,
-    ) -> bool {
-        let download_policy = self.capture_child_navigation_download_policy(scope, handle);
-        let request = ChildBrowsingContextNavigationRequest {
-            url,
-            method: "GET".to_owned(),
-            body: None,
-            request_headers: Vec::new(),
-            initiator,
-        };
-        let queued = self.queue_child_browsing_context_navigation_request(handle, request);
         self.remember_child_navigation_download_policy(handle, download_policy, queued)
     }
 
@@ -211,9 +223,7 @@ impl PageScriptHost {
         if self
             .child_browsing_contexts
             .get(&handle)
-            .is_some_and(|entry| {
-                entry.navigation_entry_seed().session_history.target_step == Some(step)
-            })
+            .is_some_and(|entry| entry.session_history_seed().target_step == Some(step))
         {
             self.clear_child_browsing_context_pending_navigation(handle);
             if let Some(entry) = self.child_browsing_contexts.get_mut(&handle) {
@@ -277,20 +287,6 @@ impl PageScriptHost {
             return false;
         }
         let queued = self.queue_child_browsing_context_navigation_commit(handle);
-        self.remember_child_navigation_download_policy(handle, download_policy, queued)
-    }
-
-    pub(crate) fn queue_child_browsing_context_reload_from_existing_seed(
-        &mut self,
-        scope: &mut v8::PinScope<'_, '_>,
-        handle: DomHandle,
-        resolved_url: &str,
-    ) -> bool {
-        let download_policy = self.capture_child_navigation_download_policy(scope, handle);
-        let Some(url) = Url::parse(resolved_url).ok() else {
-            return false;
-        };
-        let queued = self.queue_child_browsing_context_navigation_to_url(handle, &url);
         self.remember_child_navigation_download_policy(handle, download_policy, queued)
     }
 }

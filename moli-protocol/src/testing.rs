@@ -756,6 +756,7 @@ impl TestContext {
                                 RendererProtocolObservation::MainDocumentCommit {
                                     source_document,
                                     commit,
+                                    ..
                                 },
                             ) if commit.loader_id == loader_id => source = Some(*source_document),
                             RendererOutputItem::Observation(
@@ -922,6 +923,59 @@ impl TestContext {
             )
         });
         self.background_navigation_scheduler_enabled = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn allow_downloads(&mut self, id: u64) -> tempfile::TempDir {
+        let root = tempfile::tempdir().unwrap();
+        self.process_async(json!({
+            "id": id, "method": "Browser.setDownloadBehavior",
+            "params": {"behavior": "allow", "downloadPath": root.path(), "eventsEnabled": true}
+        }))
+        .await;
+        self.expect_result(id, json!({}), None);
+        root
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn assert_download(
+        &mut self,
+        root: &tempfile::TempDir,
+        filename: &str,
+        expected: Option<&[u8]>,
+    ) {
+        let started = |event: &Value| {
+            event["method"] == "Browser.downloadWillBegin"
+                && event["params"]["suggestedFilename"] == filename
+        };
+        wait_until_scheduler_message(self, "download start", started).await;
+        let begin = self.take_first_matching("download start", started);
+        let guid = begin["params"]["guid"].as_str().unwrap();
+        let finished = |event: &Value| {
+            event["method"] == "Browser.downloadProgress"
+                && event["params"]["guid"] == guid
+                && matches!(
+                    event["params"]["state"].as_str(),
+                    Some("completed" | "canceled")
+                )
+        };
+        wait_until_scheduler_message(self, "download terminal", finished).await;
+        let terminal = self.take_first_matching("download terminal", finished);
+        let params = &terminal["params"];
+        let path = root.path().join(filename);
+        match expected {
+            Some(bytes) => {
+                assert_eq!(params["state"], "completed", "{terminal}");
+                assert_eq!(params["filePath"], json!(path));
+                assert_eq!(std::fs::read(path).unwrap(), bytes);
+            }
+            None => {
+                assert_eq!(params["state"], "canceled", "{terminal}");
+                assert_eq!(params["receivedBytes"], 0);
+                assert!(params.get("filePath").is_none());
+                assert!(!path.try_exists().unwrap(), "{path:?}");
+            }
+        }
     }
 
     /// Loads and installs one production-shaped navigation fixture for the

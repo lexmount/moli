@@ -35,7 +35,7 @@ impl PageScriptHost {
         // until NavigationCommit replaces or reuses its LocalWindow.
         self.frame_owner_store
             .current_child_owner_snapshot(handle)
-            .map(|owner| owner.settings.origin)
+            .map(|owner| owner.settings.security.origin().serialized().to_owned())
     }
 
     pub(crate) fn sync_existing_child_browsing_context_window_state(

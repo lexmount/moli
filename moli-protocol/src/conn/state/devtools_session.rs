@@ -42,6 +42,7 @@ pub(crate) struct DevToolsSessionLifecycle {
     registration: Rc<Cell<DevToolsSessionRegistration>>,
     pub(crate) main_admission: crate::conn::command_admission::CommandAdmissionQueue,
     pub(crate) io_admission: crate::conn::command_admission::CommandAdmissionQueue,
+    pub(crate) navigation_admission: crate::conn::command_admission::CommandAdmissionQueue,
 }
 
 // Admission queues are execution ownership, not configuration snapshots.

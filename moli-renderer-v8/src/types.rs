@@ -1820,10 +1820,11 @@ impl ChildModulepreloadFetchCompletion {
 #[derive(Debug)]
 pub(super) struct LoadedChildDocument {
     pub(super) final_url: Url,
+    pub(super) redirected: bool,
+    pub(super) unreachable_url: Option<Url>,
     pub(super) policy_container: DocumentPolicyContainer,
     pub(super) content_type: Option<String>,
-    pub(super) character_set: String,
-    pub(super) markup: String,
+    pub(super) document: crate::document_response_decoder::DecodedDocument,
     pub(super) document_network: Option<crate::protocol_types::ChildFrameDocumentNetworkSnapshot>,
 }
 
@@ -2043,8 +2044,19 @@ impl PopupClassicScriptLoadCompletion {
 }
 
 #[derive(Debug)]
+pub(super) struct LoadedPopupDocument {
+    pub(super) final_url: Url,
+    pub(super) redirected: bool,
+    pub(super) unreachable_url: Option<Url>,
+    pub(super) policy_container: DocumentPolicyContainer,
+    pub(super) content_type: Option<String>,
+    pub(super) character_set: String,
+    pub(super) markup: String,
+}
+
+#[derive(Debug)]
 pub(super) enum PopupDocumentLoadOutcome {
-    Loaded(Box<crate::network::navigation::NavigationMainResource<LoadedChildDocument>>),
+    Loaded(Box<crate::network::navigation::NavigationMainResource<LoadedPopupDocument>>),
     IgnoredNavigation,
 }
 

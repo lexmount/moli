@@ -52,6 +52,18 @@ impl From<RendererDownloadBody> for DownloadBody {
 }
 
 impl DownloadBody {
+    /// Use the final status after interception. An empty 200 can be saved,
+    /// while 204/205 and HTTP errors must not create an artifact.
+    /// Cancel any still-live transport before opening a file.
+    pub fn for_response_status(self, status: u16, cancel: &FetchCancelHandle) -> Result<Self> {
+        if !moli_page_types::navigation::download_body_allowed(status) {
+            cancel.cancel();
+            self.cancellation_handle().cancel();
+            anyhow::bail!("HTTP {status} cannot be saved as a download");
+        }
+        Ok(self)
+    }
+
     pub fn cancellation_handle(&self) -> FetchCancelHandle {
         match self {
             Self::Buffered(_) | Self::Blob(_) => FetchCancelHandle::new(),

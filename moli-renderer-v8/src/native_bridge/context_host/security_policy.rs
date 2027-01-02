@@ -277,8 +277,10 @@ impl PageScriptHost {
                 .map(|snapshot| {
                     snapshot
                         .settings
-                        .document_policy_container
+                        .security
+                        .policy()
                         .permissions_policy
+                        .clone()
                 });
         }
         Some(
@@ -315,8 +317,10 @@ impl PageScriptHost {
             return (snapshot.document_handle == document).then_some(
                 snapshot
                     .settings
-                    .document_policy_container
-                    .permissions_policy,
+                    .security
+                    .policy()
+                    .permissions_policy
+                    .clone(),
             );
         }
         self.document_permissions_policy_for_owner(owner)
@@ -325,47 +329,34 @@ impl PageScriptHost {
     // Read the committed owner's security origin, including inherited blank
     // documents and sandboxing. A pending navigation's URL is not authority.
     pub(crate) fn document_security_origin(&self, document: DomHandle) -> url::Origin {
-        if document == self.document_handle() && self.document_sandbox_policy().forces_opaque_origin
-        {
-            return url::Origin::new_opaque();
-        }
         if let Some(child) = self.child_browsing_context_host_for_document_handle(document) {
             return self
                 .child_document_security_origin(child)
                 .unwrap_or_else(url::Origin::new_opaque);
         }
-        let serialized = (document == self.document_handle())
-            .then(|| {
-                self.frame_owner_store
-                    .current_main_owner_snapshot()
-                    .map(|owner| owner.settings.origin)
-            })
-            .flatten()
-            .or_else(|| {
-                self.lightweight_popup_id_for_document_handle(document)
-                    .and_then(|popup| self.lightweight_popup_origin(popup))
-            });
-        serialized.map_or_else(
-            || self.document_url_for_handle(document).origin(),
-            |origin| security_origin_from_serialized(&origin),
-        )
+        if document == self.document_handle() {
+            return self
+                .frame_owner_store
+                .current_main_owner_snapshot()
+                .map(|owner| {
+                    security_origin_from_serialized(owner.settings.security.origin().serialized())
+                })
+                .unwrap_or_else(url::Origin::new_opaque);
+        }
+        self.lightweight_popup_id_for_document_handle(document)
+            .and_then(|popup| self.lightweight_popup_origin(popup))
+            .map_or_else(
+                || self.document_url_for_handle(document).origin(),
+                |origin| security_origin_from_serialized(&origin),
+            )
     }
 
     // Commit observers run before the adapter updates its Document-handle map.
     pub(crate) fn child_document_security_origin(&self, child: DomHandle) -> Option<url::Origin> {
         let owner = self.frame_owner_store.current_child_owner_snapshot(child)?;
-        Some(
-            if owner
-                .settings
-                .document_policy_container
-                .sandbox
-                .forces_opaque_origin
-            {
-                url::Origin::new_opaque()
-            } else {
-                security_origin_from_serialized(&owner.settings.origin)
-            },
-        )
+        Some(security_origin_from_serialized(
+            owner.settings.security.origin().serialized(),
+        ))
     }
 
     pub(crate) fn trusted_types_for_script_requirements_for_owner(

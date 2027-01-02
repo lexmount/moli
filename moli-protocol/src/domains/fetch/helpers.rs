@@ -215,7 +215,7 @@ pub(super) fn fetch_pause_network_request(
         status: None,
         status_text: None,
         response_headers: Vec::new(),
-        response_mime_type: None,
+        response_mime_type: Default::default(),
         response_connection: None,
         response_protocol: None,
         encoded_data_length: None,

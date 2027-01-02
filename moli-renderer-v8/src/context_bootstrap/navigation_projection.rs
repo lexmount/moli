@@ -74,17 +74,24 @@ fn visible_navigation_entries<'s>(
             .and_then(|_| current_document_origin(scope, owner))
     });
     let current_url = entry_origin_url(scope, owner, &current.url, inherited_origin.as_deref());
+    let current_document = current.document.clone();
     drop(current);
     let hidden = |entry: &HistoryEntryRef| {
         top_level
-            && !Rc::ptr_eq(entry, &current_entry)
+            && entry.borrow().document != current_document
             && entry.borrow().inherited_origin.is_none()
             && entry.borrow().url.split('#').next() == Some("about:blank")
     };
     let same_origin = |scope: &mut v8::PinScope<'s, '_>, entry: &HistoryEntryRef| {
         let entry = entry.borrow();
-        let candidate_url =
-            entry_origin_url(scope, owner, &entry.url, entry.inherited_origin.as_deref());
+        // A committed about:blank can have same-document entries before
+        // the first cross-document capture serializes its inherited origin.
+        let origin = if entry.document == current_document {
+            inherited_origin.as_deref()
+        } else {
+            entry.inherited_origin.as_deref()
+        };
+        let candidate_url = entry_origin_url(scope, owner, &entry.url, origin);
         match (&current_url, candidate_url) {
             (Some(current), Some(candidate)) => moli_url::same_origin(current, &candidate),
             _ => false,

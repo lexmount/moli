@@ -212,12 +212,11 @@ impl PreparedRendererNavigation {
             .as_ref()
             == Some(action.page_owner())
         {
-            // The renderer delegates History deltas whose browser-owned
-            // destination it cannot resolve. A Noop must not replace the
-            // admission of an already accepted Location navigation.
-            if let Some(delta) = action.history_delta()
+            // A missing or pruned destination must leave an accepted
+            // Location navigation's admission intact.
+            if let Some(traversal) = action.history_traversal()
                 && !super::navigation::renderer_history_traversal_has_destination(
-                    conn, &owner, delta,
+                    conn, &owner, traversal,
                 )
             {
                 return None;
@@ -244,9 +243,7 @@ impl PreparedRendererNavigation {
         let step = match request {
             crate::conn::TopLevelNavigationRequest::History(traversal) => {
                 super::navigation::start_session_owner_history_traversal_from_renderer(
-                    conn,
-                    &owner,
-                    traversal.delta,
+                    conn, &owner, traversal,
                 )
             }
             crate::conn::TopLevelNavigationRequest::Location(navigation) => {
@@ -485,9 +482,22 @@ impl PreparedRendererNavigationResult {
         response: Result<NavigationLoadOutcome>,
         context: &mut CommandWorkflowContext,
         output_mode: super::NavigationCommandOutput,
-        prefix: Vec<crate::conn::BackgroundProtocolEvent>,
+        mut prefix: Vec<crate::conn::BackgroundProtocolEvent>,
     ) -> Self {
         if !conn.accepts_pending_document_navigation(&state.target_owner, &token) {
+            // stopLoading revokes the navigation token before the first read
+            // wakes. The response was announced, and no Fetch pause owns it.
+            if let Err(error) = &response
+                && error.is::<crate::conn::HttpErrorBodyCheck>()
+                && moli_fetch::is_fetch_cancelled(error)
+            {
+                super::navigation::append_failed_document_events(
+                    conn,
+                    &mut prefix,
+                    &state,
+                    moli_fetch::NET_ERR_ABORTED_ERROR_TEXT,
+                );
+            }
             return Self::superseded(conn, token, state, context, output_mode, prefix);
         }
         let navigation = network::materialize_navigation_load_result(conn, &state, response);

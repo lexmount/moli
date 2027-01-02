@@ -169,7 +169,16 @@ async fn admitted_load_can_start_after_its_document_authority_was_transferred_an
 #[test]
 fn sandboxed_fetch_context_keeps_urls_but_uses_an_opaque_origin() {
     let url = "https://example.test/document";
-    let context = context(1, url).with_sandboxed_origin(true);
+    let policy = crate::document_runtime::DocumentSandboxPolicy {
+        forces_opaque_origin: true,
+        ..Default::default()
+    };
+    let context = DocumentFetchContext::committed(
+        WindowDocumentOwner::Frame(owner(1)),
+        Url::parse(url).unwrap(),
+        Url::parse(url).unwrap(),
+        crate::document_runtime::DocumentOrigin::resolve(policy, url),
+    );
     assert_eq!(context.document_url().as_str(), url);
     assert_eq!(context.base_url().as_str(), url);
     assert_eq!(context.origin(), "null");
@@ -186,6 +195,20 @@ fn sandboxed_fetch_context_keeps_urls_but_uses_an_opaque_origin() {
         environment.base_url,
     );
     assert!(replacement.request_origin().is_opaque());
+    assert!(replacement.has_sandboxed_origin());
+}
+
+#[test]
+fn opaque_file_origin_does_not_imply_a_sandbox_policy() {
+    let url = Url::parse("file:///tmp/document.html").unwrap();
+    let context = DocumentFetchContext::new(
+        WindowDocumentOwner::Frame(owner(1)),
+        url.clone(),
+        url,
+        "null",
+    );
+    assert!(context.request_origin().is_opaque());
+    assert!(!context.has_sandboxed_origin());
 }
 
 #[test]
@@ -207,6 +230,7 @@ async fn file_display_access_is_bound_to_a_committed_document_and_its_inheritors
 -> anyhow::Result<()> {
     use super::DocumentResourceAuthoritySource;
     use crate::network::navigation::NavigationResourceLoader;
+    use crate::types::{SubresourceRequestInitiatorType, SubresourceResourceType};
     use moli_fetch::{BrowserRequestMetadata, LocalFileNavigationAccess, Request, RequestMode};
 
     let directory = tempfile::tempdir()?;
@@ -277,8 +301,49 @@ async fn file_display_access_is_bound_to_a_committed_document_and_its_inheritors
             .is_err()
     );
 
+    let register_stylesheet = || {
+        document
+            .begin_resource_load(
+                &stylesheet,
+                SubresourceResourceType::Stylesheet,
+                SubresourceRequestInitiatorType::Parser,
+                None,
+            )
+            .unwrap()
+    };
+    let fetch_stylesheet = |load| {
+        document.request_client().fetch_resource_text(
+            stylesheet.clone(),
+            SubresourceResourceType::Stylesheet,
+            SubresourceRequestInitiatorType::Parser,
+            Some(load),
+        )
+    };
+    let before = register_stylesheet();
+    assert!(
+        !inherited
+            .request_client()
+            .with_registered_file_access(&before)
+            .has_document_file_access()
+    );
+    document.finalize_navigation_origin(
+        document.owner(),
+        crate::document_runtime::DocumentOrigin::Sandboxed,
+    );
+    let after = register_stylesheet();
+    let response = fetch_stylesheet(before.clone()).await.response?;
+    assert_eq!(response.body_text(), "p { color: green }");
+    assert!(!document.request_client().has_document_file_access());
+    assert!(fetch_stylesheet(after.clone()).await.response.is_err());
+    document.finalize_navigation_origin(
+        document.owner(),
+        crate::document_runtime::DocumentOrigin::Resolved(moli_url::WebOrigin::Opaque),
+    );
+    assert!(!after.request_client().has_document_file_access());
     let frozen = document.frozen_request_client();
+    assert!(frozen.has_document_file_access());
     document.begin_detach();
+    assert!(!before.request_client().has_document_file_access());
     assert!(frozen.fetch_text_stream(stylesheet).await.is_err());
     Ok(())
 }

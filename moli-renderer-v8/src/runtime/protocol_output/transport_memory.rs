@@ -159,7 +159,12 @@ fn observation_transport_charge_bytes(observation: &RendererProtocolObservation)
                     .map_or(0, string_charge),
             )
         }
-        RendererProtocolObservation::MainDocumentCommit { commit, .. } => [
+        RendererProtocolObservation::MainDocumentCommit {
+            commit,
+            content_type,
+            ..
+        } => [
+            content_type.as_str(),
             commit.frame_id.as_str(),
             commit.loader_id.as_str(),
             commit.url.as_str(),
@@ -168,6 +173,13 @@ fn observation_transport_charge_bytes(observation: &RendererProtocolObservation)
         ]
         .into_iter()
         .map(string_charge)
+        .chain(
+            commit
+                .browser_history
+                .as_ref()
+                .and_then(|update| update.committed())
+                .map(|entry| entry.renderer_transport_charge_bytes()),
+        )
         .sum(),
         RendererProtocolObservation::DocumentTitleChanged(change) => string_charge(&change.title),
         RendererProtocolObservation::DocumentLifecycle(_) => 0,
@@ -289,6 +301,8 @@ fn owner_action_transport_charge_bytes(action: &RendererOwnerAction) -> usize {
             event.loader_id.as_deref(),
             event.name.as_deref(),
             Some(event.url.as_str()),
+            Some(event.content_type.as_str()),
+            event.unreachable_url.as_deref(),
         ]
         .into_iter()
         .flatten()
@@ -309,14 +323,10 @@ fn owner_action_transport_charge_bytes(action: &RendererOwnerAction) -> usize {
             string_charge(&navigation.url)
                 .saturating_add(string_charge(&navigation.navigation_type))
         }
-        RendererOwnerAction::ViewportHistoryCommit { url, .. } => string_charge(url.as_str()),
+        RendererOwnerAction::ViewportHistoryCommit { url, entry, .. } => {
+            string_charge(url.as_str()).saturating_add(entry.renderer_transport_charge_bytes())
+        }
         RendererOwnerAction::SessionHistoryUpdate { update, .. } => string_charge(&update.root_url)
-            .saturating_add(
-                update
-                    .root_entry_steps
-                    .len()
-                    .saturating_mul(std::mem::size_of::<usize>()),
-            )
             .saturating_add(match &update.update {
                 moli_page_types::SessionHistoryUpdateKind::RemoveChildSteps { indices } => {
                     indices.len().saturating_mul(std::mem::size_of::<usize>())

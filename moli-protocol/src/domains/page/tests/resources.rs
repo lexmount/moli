@@ -1254,6 +1254,76 @@ async fn page_resource_sources_are_shared_until_the_last_page_session_disables()
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn invalid_svg_iframe_keeps_decoded_resource_source_and_search_lines() {
+    const SVG: &[u8] =
+        b"<svg xmlns='http://www.w3.org/2000/svg'>\n<!-- source marker -->\n\xff</svg>";
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let app = axum::Router::new()
+            .route("/parent", axum::routing::get(child_resource_search_parent))
+            .route(
+                "/child-document",
+                axum::routing::get(|| async {
+                    ([("content-type", "image/svg+xml; charset=utf-8")], SVG)
+                }),
+            );
+        axum::serve(listener, app).await.unwrap();
+    });
+    let mut ctx = TestContext::new();
+    load_bc_with_session(&mut ctx, "BID", "TID", "SID", "about:blank");
+    ctx.process_async(json!({"id": 1, "method": "Page.enable", "sessionId": "SID"}))
+        .await;
+    take_response_by_id(&mut ctx, 1);
+    ctx.process_async(json!({
+        "id": 2, "method": "Page.navigate", "sessionId": "SID",
+        "params": {"url": format!("http://{addr}/parent")}
+    }))
+    .await;
+    let navigation = take_response_by_id(&mut ctx, 2);
+    let loader = navigation["result"]["loaderId"].as_str().unwrap();
+    wait_until_renderer_document_load(&mut ctx, Some("SID"), "TID", loader).await;
+    let frame = child_frame_id_for_single_iframe(&mut ctx, 3).await;
+    let url = format!("http://{addr}/child-document");
+    wait_for_resource_search_child_document_commit(&mut ctx, "SID", &frame, &url).await;
+    let commit = ctx.take_first_matching("SVG iframe commit", |event| {
+        event["method"] == "Page.frameNavigated"
+            && event["params"]["frame"]["id"] == frame
+            && event["params"]["frame"]["url"] == url
+    });
+    assert_eq!(commit["params"]["frame"]["mimeType"], "image/svg+xml");
+    server.abort();
+
+    ctx.process_async(json!({
+        "id": 4, "method": "Runtime.evaluate", "sessionId": "SID",
+        "params": {"expression": "document.querySelector('iframe').contentDocument.documentElement.localName"}
+    }))
+    .await;
+    assert_eq!(
+        take_response_by_id(&mut ctx, 4)["result"]["result"]["value"],
+        "parsererror"
+    );
+    ctx.process_async(json!({
+        "id": 5, "method": "Page.getResourceContent", "sessionId": "SID",
+        "params": {"frameId": frame, "url": url}
+    }))
+    .await;
+    assert_eq!(
+        take_response_by_id(&mut ctx, 5)["result"],
+        json!({"base64Encoded": false, "content": String::from_utf8_lossy(SVG)})
+    );
+    ctx.process_async(json!({
+        "id": 6, "method": "Page.searchInResource", "sessionId": "SID",
+        "params": {"frameId": frame, "url": url, "query": "source marker"}
+    }))
+    .await;
+    assert_eq!(
+        take_response_by_id(&mut ctx, 6)["result"]["result"],
+        json!([{"lineNumber": 1, "lineContent": "<!-- source marker -->"}])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn search_in_resource_routes_child_document_and_child_subresource_sources() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

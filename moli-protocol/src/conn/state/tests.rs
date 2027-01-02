@@ -1221,7 +1221,7 @@ fn background_target_owns_fetch_state() {
 #[test]
 fn navigation_history_seed_entry_preserves_pending_update() {
     let mut history = TargetNavigationHistoryState::default();
-    history.mark_replace_current();
+    history.mark_reload();
 
     let seed_id = history.allocate_entry_id();
     history.seed_entry(PageNavigationHistoryEntry {
@@ -1230,20 +1230,25 @@ fn navigation_history_seed_entry_preserves_pending_update() {
         user_typed_url: "https://example.test/seed".to_owned(),
         title: "seed".to_owned(),
         transition_type: "typed".to_owned(),
-        document_sequence_number: None,
+        step: None,
+        document_id: moli_session_history::NavigationHistoryDocumentId::allocate(),
         browsing_context_group: None,
     });
 
     let reloaded_id = history.allocate_entry_id();
-    history.record_loaded_entry(PageNavigationHistoryEntry {
-        id: reloaded_id,
-        url: "https://example.test/reloaded".to_owned(),
-        user_typed_url: "https://example.test/reloaded".to_owned(),
-        title: "reloaded".to_owned(),
-        transition_type: "typed".to_owned(),
-        document_sequence_number: None,
-        browsing_context_group: None,
-    });
+    history.record_loaded_entry(
+        PageNavigationHistoryEntry {
+            id: reloaded_id,
+            url: "https://example.test/reloaded".to_owned(),
+            user_typed_url: "https://example.test/reloaded".to_owned(),
+            title: "reloaded".to_owned(),
+            transition_type: "typed".to_owned(),
+            step: None,
+            document_id: moli_session_history::NavigationHistoryDocumentId::allocate(),
+            browsing_context_group: None,
+        },
+        None,
+    );
 
     let (current_index, entries) = history.snapshot();
     assert_eq!(current_index, 0);
@@ -1299,7 +1304,8 @@ fn navigation_history_prune_rejects_only_pending_existing_entry_traversal() {
         user_typed_url: "https://example.test/initial".to_owned(),
         title: "initial".to_owned(),
         transition_type: "typed".to_owned(),
-        document_sequence_number: None,
+        step: None,
+        document_id: moli_session_history::NavigationHistoryDocumentId::allocate(),
         browsing_context_group: None,
     });
     assert!(history.record_session_history_update(
@@ -1309,7 +1315,7 @@ fn navigation_history_prune_rejects_only_pending_existing_entry_traversal() {
     ));
     let pushed_id = history.snapshot().1[1].id;
 
-    history.mark_replace_current();
+    history.mark_reload();
     assert!(
         history.can_prune_all_but_current(),
         "a new pending reload/replace entry must survive pruning"
@@ -1338,7 +1344,8 @@ fn navigation_history_traversal_reuses_same_document_entries() {
         user_typed_url: "https://example.test/page".to_owned(),
         title: "page".to_owned(),
         transition_type: "typed".to_owned(),
-        document_sequence_number: None,
+        step: None,
+        document_id: moli_session_history::NavigationHistoryDocumentId::allocate(),
         browsing_context_group: None,
     });
     assert!(history.record_session_history_update(
@@ -1350,7 +1357,7 @@ fn navigation_history_traversal_reuses_same_document_entries() {
     let (_, entries) = history.snapshot();
     let pushed_id = entries[1].id;
     assert_eq!(
-        entries[0].document_sequence_number, entries[1].document_sequence_number,
+        entries[0].document_id, entries[1].document_id,
         "pushState entries must retain the current document sequence"
     );
     assert_eq!(entries[1].user_typed_url, "https://example.test/page");

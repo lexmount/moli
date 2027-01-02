@@ -180,8 +180,9 @@ pub struct StreamingRawResponse {
     pub from_cache: bool,
     pub cache_state: crate::ResponseCacheState,
     pub network_metadata: crate::NetworkResponseMetadata,
-    network_request_extra_info: Option<NetworkRequestExtraInfo>,
+    network_request_extra_info: Option<Box<NetworkRequestExtraInfo>>,
     body_chunks: mpsc::Receiver<Vec<u8>>,
+    prefetched: Option<Vec<u8>>,
     body_waker: Option<curl::multi::MultiWaker>,
     body_backing: Option<moli_file_api::body_data::BodyData>,
     /// An evictable reference to the exact HTTP cache entry for this navigation.
@@ -269,6 +270,7 @@ impl StreamingRawResponse {
             network_metadata: head.network_metadata,
             network_request_extra_info: None,
             body_chunks,
+            prefetched: None,
             body_waker: None,
             body_backing: None,
             navigation_cache_body: None,
@@ -305,7 +307,24 @@ impl StreamingRawResponse {
         self
     }
 
+    /// Look ahead through empty chunks without losing the first bytes or
+    /// waiting for the whole response. A clean EOF consumes the completion
+    /// signal, so the caller must discard the empty stream.
+    pub async fn has_body_or_finish(&mut self) -> Result<bool> {
+        while let Some(chunk) = self.next_chunk().await {
+            if !chunk.is_empty() {
+                self.prefetched = Some(chunk);
+                return Ok(true);
+            }
+        }
+        self.finish().await?;
+        Ok(false)
+    }
+
     pub async fn next_chunk(&mut self) -> Option<Vec<u8>> {
+        if let Some(chunk) = self.prefetched.take() {
+            return Some(chunk);
+        }
         let chunk = self.body_chunks.recv().await;
         self.body_consumed(&chunk);
         chunk
@@ -315,12 +334,12 @@ impl StreamingRawResponse {
         mut self,
         network_request_extra_info: Option<NetworkRequestExtraInfo>,
     ) -> Self {
-        self.network_request_extra_info = network_request_extra_info;
+        self.network_request_extra_info = network_request_extra_info.map(Box::new);
         self
     }
 
     pub fn network_request_extra_info(&self) -> Option<&NetworkRequestExtraInfo> {
-        self.network_request_extra_info.as_ref()
+        self.network_request_extra_info.as_deref()
     }
 
     /// Returns cancellation authority for this exact streaming transfer.
@@ -331,6 +350,9 @@ impl StreamingRawResponse {
     }
 
     pub fn try_next_chunk(&mut self) -> Option<Vec<u8>> {
+        if let Some(chunk) = self.prefetched.take() {
+            return Some(chunk);
+        }
         // See StreamingHtmlResponse::try_next_chunk.
         let chunk = self.body_chunks.try_recv().ok();
         self.body_consumed(&chunk);
@@ -353,7 +375,7 @@ impl StreamingRawResponse {
     /// a streaming consumer distinguish an open, temporarily empty body from
     /// an already exhausted one without waiting.
     pub fn body_chunk_stream_is_exhausted(&self) -> bool {
-        self.body_chunks.is_closed() && self.body_chunks.is_empty()
+        self.prefetched.is_none() && self.body_chunks.is_closed() && self.body_chunks.is_empty()
     }
 
     pub async fn finish(&mut self) -> Result<()> {
@@ -402,7 +424,7 @@ impl StreamingRawResponse {
     /// Prefer chunked consumption for large bodies. This helper exists for
     /// compatibility surfaces that still need a complete [`RawResponse`].
     pub async fn into_materialized_raw_response(self) -> Result<RawResponse> {
-        let network_request_extra_info = self.network_request_extra_info.clone();
+        let network_request_extra_info = self.network_request_extra_info().cloned();
         let (head, body) = self.into_body();
         RawResponse::from_head_and_body_source(head, body)
             .await
@@ -410,7 +432,7 @@ impl StreamingRawResponse {
     }
 
     pub async fn into_lossy_materialized_text_response(self) -> Result<Response> {
-        let network_request_extra_info = self.network_request_extra_info.clone();
+        let network_request_extra_info = self.network_request_extra_info().cloned();
         let (head, body) = self.into_body();
         Response::from_head_and_body_source(head, body)
             .await
@@ -455,6 +477,55 @@ mod tests {
             from_cache: false,
             cache_state: Default::default(),
             network_metadata: Default::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn body_lookahead_preserves_bytes_until_the_parser_consumes_them() {
+        let (tx, rx) = mpsc::channel(2);
+        let (done, completion) = oneshot::channel();
+        let mut response = StreamingRawResponse::new_with_head(
+            sample_response_head(),
+            rx,
+            FetchCancelHandle::new(),
+            completion,
+        );
+        tx.try_send(Vec::new()).unwrap();
+        tx.try_send(b"first".to_vec()).unwrap();
+        assert!(response.has_body_or_finish().await.unwrap());
+        assert!(response.has_body_or_finish().await.unwrap());
+        drop(tx);
+        assert!(!response.body_chunk_stream_is_exhausted());
+        assert_eq!(response.try_next_chunk().unwrap(), b"first");
+        assert!(response.body_chunk_stream_is_exhausted());
+        done.send(Ok(())).unwrap();
+        response.finish().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn empty_body_lookahead_requires_a_successful_transport_completion() {
+        for success in [true, false] {
+            let (tx, rx) = mpsc::channel(1);
+            let (done, completion) = oneshot::channel();
+            let mut response = StreamingRawResponse::new_with_head(
+                sample_response_head(),
+                rx,
+                FetchCancelHandle::new(),
+                completion,
+            );
+            drop(tx);
+            done.send(if success {
+                Ok(())
+            } else {
+                Err(anyhow!("transfer failed"))
+            })
+            .unwrap();
+            let result = response.has_body_or_finish().await;
+            if success {
+                assert!(!result.unwrap());
+            } else {
+                assert_eq!(result.unwrap_err().to_string(), "transfer failed");
+            }
         }
     }
 

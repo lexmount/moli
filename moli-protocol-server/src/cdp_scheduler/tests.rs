@@ -1160,7 +1160,7 @@ fn network_response_event_for_target(
         status: Some(200),
         status_text: None,
         response_headers: Vec::new(),
-        response_mime_type: None,
+        response_mime_type: Default::default(),
         response_connection: None,
         response_protocol: None,
         has_extra_info: false,

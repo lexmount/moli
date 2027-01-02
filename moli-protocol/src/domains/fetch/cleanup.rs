@@ -180,7 +180,7 @@ impl PreparedFetchCleanup {
                     && !pending.response_chain.body_taken_as_stream
                     && (pending.resource_type == moli_core::page::SubresourceResourceType::Document
                         || pending.residence.has_native_network_pause()
-                        || pending.response_chain.replacement.is_some()
+                        || pending.response_chain.body_replaced
                         || pending.response_chain.status.is_some()
                         || pending.response_chain.headers.is_some()
                         || !pending.response_chain.remaining.is_empty())

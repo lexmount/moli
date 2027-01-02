@@ -842,6 +842,7 @@ raceFrame.contentWindow.addEventListener("pagehide", () => {{
   raceFrame.srcdoc = "<p id='pagehide-winner'>pagehide winner</p>";
 }});
 raceFrame.src = {target_url:?};
+raceFrame.removeAttribute("srcdoc");
 "#
         ))?;
         run_expected_child_frame_task_source_after_realm_prerequisite_for_wait(
@@ -922,11 +923,15 @@ pub(super) fn stale_loaded_completion(
         Ok(ChildDocumentLoadOutcome::Loaded(Box::new(
             LoadedChildDocument {
                 final_url: Url::parse(request_url).expect("final URL"),
+                redirected: false,
+                unreachable_url: None,
                 policy_container: crate::document_runtime::DocumentPolicyContainer::default(),
                 content_type: Some("text/html".to_owned()),
-                character_set: "UTF-8".to_owned(),
-                markup: "<!doctype html>".to_owned(),
+                document: crate::document_response_decoder::DecodedDocument::from_utf8(
+                    "<!doctype html>".to_owned(),
+                ),
                 document_network: Some(crate::protocol_types::ChildFrameDocumentNetworkSnapshot {
+                    loading_failure: None,
                     request_url: request_url.to_owned(),
                     request_method: "GET".to_owned(),
                     request_headers: Vec::new(),

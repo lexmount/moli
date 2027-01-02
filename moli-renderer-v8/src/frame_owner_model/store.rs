@@ -25,7 +25,7 @@ use super::{
     FrameDocumentLoadDeliveryAction, FrameDocumentLoadDeliveryAdmission,
     FrameDocumentLoadDeliveryProgress, FrameDocumentLoadDeliveryTask,
 };
-use crate::document_runtime::DomHandle;
+use crate::document_runtime::{CommittedDocumentSecurity, DomHandle};
 use crate::page_task_queue::RendererPageDomManipulationSender;
 use moli_fetch::RequestCredentialsMode;
 use url::Url;
@@ -163,8 +163,7 @@ impl FrameOwnerStore {
         document_handle: DomHandle,
         url: Url,
         base_url: Url,
-        origin: String,
-        document_policy_container: crate::document_runtime::DocumentPolicyContainer,
+        security: CommittedDocumentSecurity,
         subresource_policy_context: crate::types::SubresourcePolicyContext,
         service_worker_client_id: Option<crate::service_worker_runtime::ServiceWorkerClientId>,
     ) -> FrameRealmId {
@@ -176,11 +175,10 @@ impl FrameOwnerStore {
         let realm_id = main_frame_realm_id();
         let settings = FrameSettingsObject {
             base_url: base_url.clone(),
-            origin,
+            security,
             referrer_policy: None,
             #[cfg(test)]
             credentials_mode: RequestCredentialsMode::SameOrigin,
-            document_policy_container,
             subresource_policy_context,
             service_worker_client_id,
             module_map_owner: ModuleMapOwner::Document(document_id),
@@ -397,7 +395,7 @@ impl FrameOwnerStore {
             document_handle,
             url,
             base_url,
-            DocumentCreationKind::DocumentOpen,
+            None,
         )?;
         self.pending_main_document_owner_transitions
             .push_back(transition);
@@ -436,6 +434,7 @@ impl FrameOwnerStore {
         document_handle: DomHandle,
         url: Url,
         base_url: Url,
+        security: CommittedDocumentSecurity,
     ) -> Option<MainDocumentOwnerTransition> {
         assert_eq!(
             transition.context_transition().inspector_binding(),
@@ -448,7 +447,7 @@ impl FrameOwnerStore {
             document_handle,
             url,
             base_url,
-            DocumentCreationKind::Navigation,
+            Some(security),
         )
     }
 
@@ -458,7 +457,7 @@ impl FrameOwnerStore {
         document_handle: DomHandle,
         url: Url,
         base_url: Url,
-        creation_kind: DocumentCreationKind,
+        navigation_security: Option<CommittedDocumentSecurity>,
     ) -> Option<MainDocumentOwnerTransition> {
         let snapshot = self.current_main_owner_snapshot()?;
         let retired_owner = FrameDocumentTaskOwner::new(
@@ -483,9 +482,9 @@ impl FrameOwnerStore {
         retired_document.active_requests.clear();
 
         let document_id = transition.current_owner().document_id;
-        let (identity, lifecycle_progress) = if creation_kind == DocumentCreationKind::DocumentOpen
-        {
+        let (creation_kind, identity, lifecycle_progress) = if navigation_security.is_none() {
             (
+                DocumentCreationKind::DocumentOpen,
                 previous_identity,
                 self.new_loading_document_lifecycle_for_document_open(
                     DocumentLoadDeliveryKind::Main,
@@ -494,6 +493,7 @@ impl FrameOwnerStore {
             )
         } else {
             (
+                DocumentCreationKind::Navigation,
                 DocumentIdentity(document_id),
                 self.new_loading_document_lifecycle(DocumentLoadDeliveryKind::Main),
             )
@@ -521,6 +521,10 @@ impl FrameOwnerStore {
         local_window.document_id = document_id;
         local_window.settings.base_url = base_url;
         local_window.settings.module_map_owner = ModuleMapOwner::Document(document_id);
+        // document.open() inherits the incumbent Window's authority.
+        if let Some(security) = navigation_security {
+            local_window.settings.security = security;
+        }
 
         self.frames
             .get_mut(&snapshot.frame_id)
@@ -634,11 +638,10 @@ impl FrameOwnerStore {
         let domcontentloaded_transition_token = self.ids.document_load_delay_token();
         let settings = FrameSettingsObject {
             base_url: base_url.clone(),
-            origin,
+            security: CommittedDocumentSecurity::new(&origin, document_policy_container),
             referrer_policy,
             #[cfg(test)]
             credentials_mode: _credentials_mode,
-            document_policy_container,
             subresource_policy_context,
             service_worker_client_id: None,
             module_map_owner: ModuleMapOwner::Document(document_id),
@@ -877,7 +880,7 @@ impl FrameOwnerStore {
         let Some(document) = self.documents.get(&snapshot.document_id) else {
             return FrameDocumentLocalWindowTransition::ReplaceLocalWindow;
         };
-        let old_policy = &snapshot.settings.document_policy_container;
+        let old_policy = snapshot.settings.security.policy();
         FrameDocumentLocalWindowTransition::for_document_commit(
             document.creation_kind.is_initial_empty(),
             security_origin_allows_reuse,
@@ -948,11 +951,10 @@ impl FrameOwnerStore {
         local_window.document_id = document_id;
         local_window.settings = FrameSettingsObject {
             base_url,
-            origin,
+            security: CommittedDocumentSecurity::new(&origin, document_policy_container),
             referrer_policy,
             #[cfg(test)]
             credentials_mode: _credentials_mode,
-            document_policy_container,
             subresource_policy_context,
             service_worker_client_id: None,
             module_map_owner: ModuleMapOwner::Document(document_id),
@@ -1508,6 +1510,18 @@ impl FrameOwnerStore {
         child_handle: DomHandle,
     ) -> Option<&FrameOwnerElementRecord> {
         self.frame_owner_elements.get(&child_handle)
+    }
+
+    pub(crate) fn committed_origin(
+        &self,
+        owner: FrameDocumentTaskOwner,
+    ) -> crate::document_runtime::DocumentOrigin {
+        let window = self
+            .local_windows
+            .get(&owner.local_window_id)
+            .expect("committed Document requires a live Window");
+        assert_eq!(window.document_id, owner.document_id);
+        window.settings.security.origin().clone()
     }
 
     pub(crate) fn current_main_owner_snapshot(&self) -> Option<FrameOwnerSnapshot> {

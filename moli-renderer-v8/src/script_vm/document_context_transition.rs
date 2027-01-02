@@ -159,15 +159,15 @@ impl ScriptVm {
             page_inspector
                 .reattach_v8_sessions(backend, &env.runtime_inspector_session_restore_snapshots);
             if let Some(commit) = env.main_document_commit.clone() {
-                journal.append(crate::runtime::PendingRendererOutputRecord::observation(
-                    None,
-                    crate::runtime::RendererProtocolObservation::MainDocumentCommit {
-                        source_document: source_document.expect(
+                journal.append(
+                    crate::runtime::PendingRendererOutputRecord::main_document_commit(
+                        source_document.expect(
                             "a replaced main Document retains its native lifecycle identity",
                         ),
                         commit,
-                    },
-                ));
+                        &self.document_runtime,
+                    ),
+                );
             }
             let scope = pin!(v8::HandleScope::new(isolate));
             let scope = &mut scope.init();

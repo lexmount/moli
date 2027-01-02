@@ -21,7 +21,11 @@ pub fn media_mime_support(input: &str) -> MediaMimeSupport {
     let Some(mime) = mime_essence(input) else {
         return MediaMimeSupport::Unsupported;
     };
-    match mime.as_str() {
+    media_mime_support_essence(&mime)
+}
+
+pub(crate) fn media_mime_support_essence(mime: &str) -> MediaMimeSupport {
+    match mime {
         "audio/mp3" | "audio/mpeg" | "audio/webm" | "audio/ogg" | "audio/wav" => {
             MediaMimeSupport::Probably
         }

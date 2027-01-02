@@ -78,6 +78,16 @@ pub struct NavigationActivationSeed {
     pub navigation_type: Option<String>,
 }
 
+impl NavigationActivationSeed {
+    pub fn reload(current: &NavigationHistorySerializedEntry) -> Self {
+        Self {
+            entry: current.clone(),
+            from: Some(current.clone()),
+            navigation_type: Some("reload".to_owned()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NavigationTraversalSeedCandidate {
     pub target_url: Url,
@@ -419,22 +429,18 @@ pub fn reload_navigation_seed(
     entries: Vec<NavigationHistorySerializedEntry>,
     current_index: u32,
 ) -> Option<NavigationHistoryEntrySeed> {
-    let current_entry = entries
+    let activation = entries
         .iter()
         .find(|entry| entry.history_index == current_index)
-        .cloned()?;
+        .map(NavigationActivationSeed::reload)?;
     Some(NavigationHistoryEntrySeed {
         session_history: crate::SessionHistorySeed {
-            commit: crate::SessionHistoryCommit::Replace,
+            commit: crate::SessionHistoryCommit::Reload(crate::DocumentSequence::Preserve),
             ..Default::default()
         },
         entries,
         current_index,
-        activation: Some(NavigationActivationSeed {
-            entry: current_entry.clone(),
-            from: Some(current_entry),
-            navigation_type: Some("reload".to_owned()),
-        }),
+        activation: Some(activation),
     })
 }
 
@@ -460,7 +466,7 @@ pub fn traversal_navigation_seed_candidate(
         target_url,
         seed: NavigationHistoryEntrySeed {
             session_history: crate::SessionHistorySeed {
-                commit: crate::SessionHistoryCommit::Traverse,
+                commit: crate::SessionHistoryCommit::Traverse(crate::DocumentSequence::Preserve),
                 ..Default::default()
             },
             entries,
@@ -502,22 +508,13 @@ fn replacement_entry_key(
     previous_entry: Option<&NavigationHistorySerializedEntry>,
     url: &Url,
 ) -> NavigationHistoryEntryKey {
-    if previous_entry
-        .and_then(|entry| Url::parse(&entry.url).ok())
-        .is_some_and(|previous_url| same_origin(&previous_url, url))
-    {
-        return previous_entry
-            .map(|entry| entry.key.clone())
-            .filter(|key| !key.is_empty())
-            .unwrap_or_else(NavigationHistoryEntryKey::allocate);
-    }
-    NavigationHistoryEntryKey::allocate()
-}
-
-fn same_origin(left: &Url, right: &Url) -> bool {
-    left.scheme() == right.scheme()
-        && left.domain() == right.domain()
-        && left.port_or_known_default() == right.port_or_known_default()
+    previous_entry
+        .filter(|entry| !entry.key.is_empty())
+        .filter(|entry| {
+            Url::parse(&entry.url).is_ok_and(|previous| moli_url::same_origin(&previous, url))
+        })
+        .map(|entry| entry.key.clone())
+        .unwrap_or_else(NavigationHistoryEntryKey::allocate)
 }
 
 #[cfg(test)]
@@ -671,16 +668,23 @@ mod tests {
 
     #[test]
     fn cross_origin_replace_allocates_a_fresh_entry_key() {
-        let first = Url::parse("https://first.example/page").unwrap();
-        let second = Url::parse("https://second.example/page").unwrap();
-        let mut seed = child_browsing_context_single_entry_seed(Some(&first));
-        let previous = seed.entries[1].clone();
+        for (from, to) in [
+            ("https://first.example/page", "https://second.example/page"),
+            ("http://127.0.0.1/a", "http://127.0.0.2/b"),
+            ("about:srcdoc", "about:srcdoc"),
+        ] {
+            let first = Url::parse(from).unwrap();
+            let second = Url::parse(to).unwrap();
+            let mut seed = child_browsing_context_single_entry_seed(Some(&first));
+            let previous = seed.entries[seed.current_index as usize].clone();
 
-        replace_child_browsing_context_navigation_in_entry_seed(&mut seed, &second);
+            replace_child_browsing_context_navigation_in_entry_seed(&mut seed, &second);
 
-        assert_eq!(seed.entries[1].history_index, previous.history_index);
-        assert_ne!(seed.entries[1].id, previous.id);
-        assert_ne!(seed.entries[1].key, previous.key);
+            let current = &seed.entries[seed.current_index as usize];
+            assert_eq!(current.history_index, previous.history_index);
+            assert_ne!(current.id, previous.id, "{from} -> {to}");
+            assert_ne!(current.key, previous.key, "{from} -> {to}");
+        }
     }
 
     #[test]

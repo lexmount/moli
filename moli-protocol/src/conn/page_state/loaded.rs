@@ -259,9 +259,15 @@ impl PageTargetHost {
                 self.navigation_history
                     .refresh_current_entry_title(previous_title);
             }
+            let entry = self
+                .runtime_slot
+                .page_slot()
+                .prepared_history_entry()
+                .cloned();
             self.record_loaded_page_navigation_history_with_group(
                 (history_url.to_string(), committed_document_title.clone()),
                 Some(browsing_context_group),
+                entry.as_ref(),
             );
         }
         self.navigation_history.recorded_document = Some(history_document);

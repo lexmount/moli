@@ -1,4 +1,5 @@
 use super::*;
+use crate::runtime::RendererPendingTopLevelHistoryTraversal::Offset;
 
 fn browser_owned_history_seed(url: &str) -> moli_page_types::NavigationHistoryEntrySeed {
     use moli_session_history::{
@@ -62,20 +63,63 @@ fn top_level_history_back_delegates_to_the_browser_history_controller() {
 
     assert!(!vm.has_pending_location_navigation());
     assert_eq!(
-        vm.take_pending_top_level_history_traversal()
-            .expect("browser-owned back traversal request")
-            .delta,
-        -1
+        vm.take_pending_top_level_history_traversal(),
+        Some(Offset(-1))
     );
 
     vm.eval("history.forward(); 'queued'")
         .expect("unknown browser-side forward entry should queue");
     assert_eq!(
-        vm.take_pending_top_level_history_traversal()
-            .expect("browser-owned forward traversal request")
-            .delta,
-        1
+        vm.take_pending_top_level_history_traversal(),
+        Some(Offset(1))
     );
+}
+
+#[test]
+fn navigation_api_handoff_publishes_the_selected_joint_step() {
+    use crate::runtime::{
+        RendererOutputItem, RendererOutputStreamIdentity, RendererOwnerAction,
+        RendererPendingTopLevelHistoryTraversal::Step, RendererTurnOutputJournal,
+    };
+
+    let current = "https://browser-owned-history.test/current";
+    let mut vm = new_storage_test_vm(current);
+    let previous = moli_page_types::initial_navigation_history_seed(
+        false,
+        "https://browser-owned-history.test/previous",
+    );
+    let next = moli_page_types::cross_document_navigation_seed(
+        previous.entries.clone(),
+        0,
+        0,
+        &url::Url::parse(current).unwrap(),
+        moli_page_types::NavigationHistoryMutation::Push,
+    );
+    vm.install_navigation_bootstrap_entry(Some(previous));
+    vm.eval("history.length").unwrap();
+    let target = vm
+        ._context_host
+        .borrow_mut()
+        .session_histories
+        .get_mut(None)
+        .current_step();
+    vm.install_navigation_bootstrap_entry(Some(next));
+    vm.eval("navigation.back(); 'queued'").unwrap();
+    let source = vm.pending_location_navigation_source_document().unwrap();
+    let journal = RendererTurnOutputJournal::new(
+        RendererOutputStreamIdentity::new_page_for_protocol_test(source.frame.page_id),
+    );
+    vm._context_host
+        .borrow_mut()
+        .bind_output_journal(journal.clone());
+
+    assert!(vm.publish_pending_document_location_navigation().unwrap());
+    let output = journal.settle().unwrap();
+    assert!(matches!(
+        output.records()[0].item(),
+        RendererOutputItem::OwnerAction(RendererOwnerAction::TopLevelHistoryTraversal(Step(step)))
+            if *step == target
+    ));
 }
 
 #[test]
@@ -99,10 +143,8 @@ fn top_level_navigation_intents_keep_one_last_writer_state() {
         .expect("history traversal should replace the location navigation intent");
     assert!(!vm.has_pending_location_navigation());
     assert_eq!(
-        vm.take_pending_top_level_history_traversal()
-            .expect("history traversal intent")
-            .delta,
-        1
+        vm.take_pending_top_level_history_traversal(),
+        Some(Offset(1))
     );
 }
 
@@ -175,12 +217,9 @@ frame.contentWindow;
         ] {
             vm.eval(&format!("frame.contentWindow.history.{call}"))
                 .unwrap();
-            let pending = vm
-                .take_pending_top_level_history_traversal()
-                .map(|pending| pending.delta);
             assert_eq!(
-                pending,
-                allowed.then_some(delta),
+                vm.take_pending_top_level_history_traversal(),
+                allowed.then_some(Offset(delta)),
                 "initial={initial}, changed={changed}, call={call}"
             );
         }
@@ -188,8 +227,8 @@ frame.contentWindow;
         vm.eval("frame.contentWindow.history.back.call(history)")
             .unwrap();
         assert_eq!(
-            vm.take_pending_top_level_history_traversal().unwrap().delta,
-            -1
+            vm.take_pending_top_level_history_traversal(),
+            Some(Offset(-1))
         );
     }
 }

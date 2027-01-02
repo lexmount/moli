@@ -181,6 +181,7 @@ pub(crate) fn emit_navigation_frame_commit_background_events(
     frame_id: &str,
     loader_id: &str,
     url: &str,
+    content_type: &str,
     unreachable_url: Option<&str>,
     security_origin: &str,
     secure_context_type: &str,
@@ -196,16 +197,12 @@ pub(crate) fn emit_navigation_frame_commit_background_events(
         security_origin: Some(security_origin.to_owned()),
         secure_context_type: Some(secure_context_type.to_owned()),
     };
-    out.push(match unreachable_url {
-        Some(unreachable_url) => {
-            BackgroundProtocolEvent::page_navigation_frame_with_unreachable_url(
-                session_id,
-                event,
-                unreachable_url,
-            )
-        }
-        None => BackgroundProtocolEvent::page_navigation_frame(session_id, event),
-    });
+    out.push(BackgroundProtocolEvent::page_frame_navigated(
+        session_id,
+        event,
+        content_type,
+        unreachable_url,
+    ));
     if dom_enabled {
         emit_cdp_page_background_automation_event(
             out,
@@ -488,12 +485,14 @@ pub(crate) fn emit_child_frame_navigation_commit(
     frame_name: Option<&str>,
     loader_id: &str,
     url: &str,
+    content_type: &str,
+    unreachable_url: Option<&str>,
     security_origin: &str,
     secure_context_type: &str,
 ) {
-    emit_cdp_page_background_automation_event(
-        out,
-        CdpPageAutomationEvent::NavigationFrame(NavigationFrameEvent {
+    out.push(BackgroundProtocolEvent::page_frame_navigated(
+        session_id,
+        NavigationFrameEvent {
             target_id: DevToolsTargetId::from(frame_id),
             frame_id: DevToolsFrameId::from(frame_id),
             parent_frame_id: parent_frame_id.map(DevToolsFrameId::from),
@@ -503,9 +502,10 @@ pub(crate) fn emit_child_frame_navigation_commit(
             frame_name: frame_name.map(str::to_owned),
             security_origin: Some(security_origin.to_owned()),
             secure_context_type: Some(secure_context_type.to_owned()),
-        }),
-        session_id,
-    );
+        },
+        content_type,
+        unreachable_url,
+    ));
 }
 
 pub(crate) fn emit_child_frame_lifecycle_terminal(
@@ -892,6 +892,7 @@ mod tests {
             "FRAME-page",
             "LOADER-page",
             "https://example.test/commit",
+            "image/svg+xml",
             None,
             "https://example.test",
             "Secure",
@@ -915,7 +916,7 @@ mod tests {
                     "url": "https://example.test/commit",
                     "domainAndRegistry": "",
                     "securityOrigin": "https://example.test",
-                    "mimeType": "text/html",
+                    "mimeType": "image/svg+xml",
                     "adFrameStatus": { "adFrameType": "none" },
                     "secureContextType": "Secure",
                     "crossOriginIsolatedContextType": "NotIsolated",
@@ -937,6 +938,7 @@ mod tests {
             "FRAME-page",
             "LOADER-page",
             "https://example.test/",
+            "text/html",
             None,
             "https://example.test",
             "Secure",
@@ -959,6 +961,8 @@ mod tests {
             Some("child-name"),
             "LOADER-child",
             "https://child.example.test/",
+            "application/xml",
+            None,
             "https://child.example.test",
             "Secure",
         );
@@ -989,7 +993,7 @@ mod tests {
                     "url": "https://child.example.test/",
                     "domainAndRegistry": "",
                     "securityOrigin": "https://child.example.test",
-                    "mimeType": "text/html",
+                    "mimeType": "application/xml",
                     "adFrameStatus": { "adFrameType": "none" },
                     "secureContextType": "Secure",
                     "crossOriginIsolatedContextType": "NotIsolated",

@@ -198,7 +198,7 @@ impl PageScriptHost {
             document_handle
         };
         self.dom_host_mut()
-            .set_document_character_set_for_handle(document_handle, &snapshot.character_set);
+            .set_document_character_set_for_handle(document_handle, snapshot.document.encoding);
         // Expose the loading state before the new Document's parser can run script.
         let _ = self
             .set_dom_document_ready_state_for_handle(document_handle, DocumentReadyState::Loading);
@@ -243,7 +243,7 @@ impl PageScriptHost {
             owner_local_window_id,
             owner_document_id,
             parser_base_url,
-            &snapshot.markup,
+            snapshot.document.parser_input(),
             is_xml_document,
             snapshot.content_type.as_deref(),
         );
@@ -277,7 +277,6 @@ impl PageScriptHost {
             local_window_transition,
             document_network: _,
         } = window_commit;
-        let resource_context_origin = origin.clone();
         let current_document_handle = self
             .child_browsing_context_document_handles
             .get(&handle)
@@ -394,13 +393,11 @@ impl PageScriptHost {
             ),
         };
         self.register_committed_document_resource_loader(
-            crate::network::context::DocumentFetchContext::new(
-                crate::native_bridge::WindowDocumentOwner::Frame(current_owner),
+            self.frame_document_fetch_context(
+                current_owner,
                 self.document_url_for_handle(document_handle),
                 self.document_base_url_for_handle(document_handle),
-                resource_context_origin,
-            )
-            .with_sandboxed_origin(document_policy_container.sandbox.forces_opaque_origin),
+            ),
             resource_authority,
         );
         // A preserved initial LocalWindow may already have a history surface

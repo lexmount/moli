@@ -5728,6 +5728,7 @@ dependencies = [
 name = "moli-page-types"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "bitflags",
  "bytes",
  "http-auth",
@@ -5740,11 +5741,13 @@ dependencies = [
  "moli-history",
  "moli-parkable-image",
  "moli-session-history",
+ "moli-url",
  "moli-web-mime",
  "regex",
  "serde",
  "serde_json",
  "url",
+ "v_htmlescape",
 ]
 
 [[package]]
@@ -5857,6 +5860,7 @@ dependencies = [
  "serde_json",
  "serde_path_to_error",
  "strum 0.28.0",
+ "tempfile",
  "thiserror 2.0.21",
  "time",
  "tokio",
@@ -5866,7 +5870,6 @@ dependencies = [
  "tracing",
  "url",
  "v8",
- "v_htmlescape",
  "vergen-gitcl",
 ]
 

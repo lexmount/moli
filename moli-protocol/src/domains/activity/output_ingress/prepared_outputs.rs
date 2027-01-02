@@ -120,6 +120,7 @@ impl PreparedProtocolOutputs {
             RendererProtocolObservation::MainDocumentCommit {
                 source_document,
                 commit,
+                content_type,
             } => {
                 // Native destruction may already have been retained for a
                 // debugger-paused failed Worker. A new owner Document ends
@@ -136,6 +137,7 @@ impl PreparedProtocolOutputs {
                 crate::domains::page::append_renderer_main_document_commit_to_output_sink(
                     source_document,
                     commit,
+                    content_type,
                     &mut prepared,
                 );
             }

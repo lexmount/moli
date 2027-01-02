@@ -154,6 +154,7 @@ struct PendingRendererDocumentCommit {
     attachment: moli_core::page::RendererAgentAttachmentId,
     fact: std::sync::Arc<moli_core::page::RendererMainDocumentCommit>,
     native_document: Option<moli_core::RendererDocumentLifecycleIdentity>,
+    publication: crate::conn::CommandWaitLifetimeOwner,
     same_document_url: Option<url::Url>,
     early_lifecycle_events: Vec<RendererDocumentLifecycleEvent>,
     early_document_title: Option<moli_core::RendererDocumentTitleChanged>,
@@ -913,6 +914,7 @@ impl TargetPageSlot {
             attachment,
             fact,
             native_document: None,
+            publication: Default::default(),
             same_document_url: None,
             early_lifecycle_events: Vec::new(),
             early_document_title: None,
@@ -1074,6 +1076,7 @@ impl TargetPageSlot {
         // final protocol binding. Its exact native source remains authorized
         // throughout that handoff, including after protocol marks commit.
         commit.native_document = Some(native_document);
+        commit.publication.revoke();
         Some(true)
     }
 
@@ -1113,6 +1116,28 @@ impl TargetPageSlot {
             .as_ref()?
             .inspector_endpoint
             .clone()
+    }
+
+    /// Once a native commit is admitted it cannot be overtaken by another
+    /// navigation. Release at publication, even if parser work holds the Page.
+    pub(crate) fn document_commit_waiter(&self) -> Option<crate::conn::CommandWaitLifetime> {
+        let commit = self
+            .prepared_document_navigation_handoff()?
+            .renderer_commit
+            .as_ref()?;
+        let waiter = commit.publication.lifetime();
+        waiter.is_active().then_some(waiter)
+    }
+
+    pub(crate) fn prepared_history_entry(&self) -> Option<&moli_page_types::CommittedHistoryEntry> {
+        self.pending_navigation_request
+            .as_ref()?
+            .renderer_commit
+            .as_ref()?
+            .fact
+            .browser_history
+            .as_ref()?
+            .committed()
     }
 
     pub(crate) fn prepared_document_output_binding(
@@ -1294,6 +1319,26 @@ impl TargetPageSlot {
 
     pub(crate) fn has_pending_cross_document_commit(&self) -> bool {
         self.prepared_document_navigation_handoff().is_some()
+    }
+
+    /// A viewport update can arrive after the protocol commits a request but
+    /// before it binds the lifecycle. Adopting that Document a second time
+    /// would replace the loader that still owns the command reply.
+    #[cfg(any(feature = "molio", test))]
+    pub(crate) fn can_adopt_viewport_document(
+        &self,
+        document: RendererDocumentLifecycleIdentity,
+    ) -> bool {
+        if self.has_pending_document_navigation() {
+            return false;
+        }
+        self.prepared_document_navigation_handoff()
+            .and_then(|request| request.renderer_commit.as_ref())
+            .is_none_or(|commit| {
+                commit
+                    .native_document
+                    .is_some_and(|owned| owned.document != document.document)
+            })
     }
 
     pub(crate) fn record_pending_navigation_url(
@@ -2122,7 +2167,7 @@ mod pending_renderer_page_tests {
             secure_context_type: "Secure".into(),
             document_referrer: None,
             timestamp: 1.0,
-            session_history_position: None,
+            browser_history: None,
             browsing_context_group: None,
         })
     }
@@ -2143,10 +2188,14 @@ mod pending_renderer_page_tests {
             None,
             None
         ));
+        let publication = slot.document_commit_waiter().unwrap();
         assert_eq!(
             slot.observe_prepared_renderer_document_commit(Some(attachment), &fact, source),
             Some(true)
         );
+        assert!(!publication.is_active());
+        assert!(slot.document_commit_waiter().is_none());
+        assert!(slot.navigation_page_adoption_waiter().is_some());
         let (bound_page, binding) = slot.prepared_document_output_binding().unwrap();
         assert_eq!(bound_page, page);
         assert_eq!(binding.renderer_document_identity(), source);

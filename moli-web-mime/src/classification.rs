@@ -206,41 +206,121 @@ pub(crate) fn is_office_document_mime_essence(input: &str) -> bool {
     )
 }
 
-/// Returns whether a navigation response can be represented by Moli's
-/// lightweight Document surface. Raw main-resource handling is deliberately
-/// broader: binary responses can be returned to a caller without becoming a
-/// Document, while a child navigation has no such raw-content owner.
-pub fn is_supported_document_mime_type(input: &str) -> bool {
-    let Some(essence) = mime_essence(input) else {
-        return false;
-    };
-    is_text_mime_essence(&essence)
-        || is_image_mime_essence(&essence)
-        || is_audio_mime_essence(&essence)
-        || is_video_mime_essence(&essence)
-        || is_javascript_mime_essence(&essence)
-        || is_json_mime_essence(&essence)
-        || matches!(
-            essence.as_str(),
-            "application/xml"
-                | "application/xhtml+xml"
-                | "application/atom+xml"
-                | "application/rss+xml"
-        )
+/// A format capability, independent of the frame, status and disposition.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum DocumentMime {
+    Source,
+    Image,
+    UnsupportedImage,
+    Media,
+    Pdf,
+    Binary,
+    Other,
+}
+
+impl DocumentMime {
+    pub fn is_binary_image(self) -> bool {
+        matches!(self, Self::Image | Self::UnsupportedImage)
+    }
+
+    pub fn supports_inline_document(self) -> bool {
+        matches!(self, Self::Source | Self::Image | Self::Media)
+    }
+}
+
+/// Classify a normalized MIME essence. Only SVG has a document parser among
+/// image formats, even if another binary type has an XML suffix.
+pub fn document_mime(essence: &str) -> DocumentMime {
+    if is_svg_image_mime_essence(essence) {
+        DocumentMime::Source
+    } else if is_image_mime_essence(essence) {
+        if is_inline_media_mime_essence(essence) {
+            DocumentMime::Image
+        } else {
+            DocumentMime::UnsupportedImage
+        }
+    } else if essence == "application/pdf" {
+        DocumentMime::Pdf
+    } else if is_inline_media_mime_essence(essence) {
+        DocumentMime::Media
+    } else if is_binary_document_mime_essence(essence) {
+        DocumentMime::Binary
+    } else if is_text_mime_essence(essence)
+        || is_javascript_mime_essence(essence)
+        || is_json_mime_essence(essence)
+        || essence == "application/xml"
         || essence.ends_with("+xml")
+    {
+        DocumentMime::Source
+    } else {
+        DocumentMime::Other
+    }
+}
+
+pub fn is_supported_document_mime_type(input: &str) -> bool {
+    mime_essence(input).is_some_and(|mime| document_mime(&mime).supports_inline_document())
+}
+
+/// SVG is a raw image for file extraction but has its own document parser.
+/// Other binary media do not become documents just by having a +xml suffix.
+pub fn is_binary_navigation_mime_type(input: &str) -> bool {
+    mime_essence(input).is_some_and(|mime| {
+        !matches!(
+            document_mime(&mime),
+            DocumentMime::Source | DocumentMime::Other
+        )
+    })
 }
 
 pub fn is_binary_document_mime_type(input: &str) -> bool {
-    let Some(essence) = mime_essence(input) else {
-        return false;
-    };
-    is_audio_mime_essence(&essence)
-        || is_font_mime_essence(&essence)
-        || is_image_mime_essence(&essence)
-        || is_video_mime_essence(&essence)
-        || is_office_document_mime_essence(&essence)
+    mime_essence(input).is_some_and(|mime| is_binary_document_mime_essence(&mime))
+}
+
+fn is_media_mime_essence(mime: &str) -> bool {
+    is_audio_mime_essence(mime) || is_image_mime_essence(mime) || is_video_mime_essence(mime)
+}
+
+/// Navigation recognizes a finite set of inline formats. A media prefix or
+/// an XML suffix alone does not imply that a browser has a viewer.
+fn is_inline_media_mime_essence(mime: &str) -> bool {
+    use crate::media::{MediaMimeSupport, media_mime_support_essence};
+
+    media_mime_support_essence(mime) != MediaMimeSupport::Unsupported
         || matches!(
-            essence.as_str(),
+            mime,
+            "image/apng"
+                | "image/avif"
+                | "image/bmp"
+                | "image/gif"
+                | "image/jpeg"
+                | "image/jpg"
+                | "image/jxl"
+                | "image/pjpeg"
+                | "image/png"
+                | "image/vnd.microsoft.icon"
+                | "image/webp"
+                | "image/x-icon"
+                | "image/x-png"
+                | "image/x-xbitmap"
+                | "audio/matroska"
+                | "audio/mp4"
+                | "audio/x-matroska"
+                | "audio/x-m4a"
+                | "audio/x-mp3"
+                | "audio/x-wav"
+                | "video/3gpp"
+                | "video/matroska"
+                | "video/x-m4v"
+                | "video/x-matroska"
+        )
+}
+
+fn is_binary_document_mime_essence(mime: &str) -> bool {
+    is_media_mime_essence(mime)
+        || is_font_mime_essence(mime)
+        || is_office_document_mime_essence(mime)
+        || matches!(
+            mime,
             "application/gzip"
                 | "application/octet-stream"
                 | "application/pdf"

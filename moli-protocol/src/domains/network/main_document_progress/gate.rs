@@ -75,7 +75,6 @@ pub(super) struct MainDocumentProgressEventBatch {
 pub(super) enum MainDocumentProgressSourceKind {
     Streaming,
     FailedNavigation(Box<MainDocumentFailedNavigationProgressSource>),
-    ErrorPage(Box<MainDocumentErrorPageProgressSource>),
     CompletedBody(MainDocumentCompletedBodyProgressSource),
 }
 
@@ -94,11 +93,6 @@ pub(super) struct MainDocumentCompletedBodyProgressSource {
 
 pub(super) struct MainDocumentFailedNavigationProgressSource {
     pub(super) failure_event: Option<MainDocumentNavigationProgressEvent>,
-}
-
-pub(super) struct MainDocumentErrorPageProgressSource {
-    pub(super) failure_event: Option<MainDocumentNavigationProgressEvent>,
-    pub(super) finish_event: Option<MainDocumentNavigationProgressEvent>,
 }
 
 pub(super) struct MainDocumentProgressSource {
@@ -125,15 +119,15 @@ impl MainDocumentProgressSource {
     }
 
     pub(super) fn error_page(
+        mut batches: MainDocumentNavigationProgressEventBatches,
         failure_event: Option<MainDocumentNavigationProgressEvent>,
         finish_event: Option<MainDocumentNavigationProgressEvent>,
     ) -> Self {
-        Self::new(MainDocumentProgressSourceKind::ErrorPage(Box::new(
-            MainDocumentErrorPageProgressSource {
-                failure_event,
-                finish_event,
-            },
-        )))
+        // Publish the failed HTTP response before its failure. The generated
+        // error Document finishes only after the renderer commits it.
+        batches.response_received.extend(failure_event);
+        batches.body_finished.extend(finish_event);
+        Self::completed_body(batches)
     }
 
     pub(super) fn new(source: MainDocumentProgressSourceKind) -> Self {
@@ -553,7 +547,6 @@ impl MainDocumentProgressSourceKind {
         match self {
             Self::Streaming => {}
             Self::FailedNavigation(source) => source.append_to_drain(drain),
-            Self::ErrorPage(source) => source.append_to_drain(drain),
             Self::CompletedBody(source) => source.append_to_drain(drain),
         }
     }
@@ -566,29 +559,6 @@ impl MainDocumentFailedNavigationProgressSource {
                 MainDocumentProgressPhase::RequestStarted,
                 MainDocumentProgressEmission::new(
                     MainDocumentProgressPhase::RequestStarted,
-                    MainDocumentProgressEventBatch::from_events(vec![event]),
-                ),
-            );
-        }
-    }
-}
-
-impl MainDocumentErrorPageProgressSource {
-    fn append_to_drain(self, drain: &mut MainDocumentProgressDrain) {
-        if let Some(event) = self.failure_event {
-            drain.append_source_ready_emission(
-                MainDocumentProgressPhase::ResponseReceived,
-                MainDocumentProgressEmission::new(
-                    MainDocumentProgressPhase::ResponseReceived,
-                    MainDocumentProgressEventBatch::from_events(vec![event]),
-                ),
-            );
-        }
-        if let Some(event) = self.finish_event {
-            drain.append_source_ready_emission(
-                MainDocumentProgressPhase::BodyFinished,
-                MainDocumentProgressEmission::new(
-                    MainDocumentProgressPhase::BodyFinished,
                     MainDocumentProgressEventBatch::from_events(vec![event]),
                 ),
             );

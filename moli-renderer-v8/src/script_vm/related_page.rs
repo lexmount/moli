@@ -268,15 +268,15 @@ impl ScriptVm {
             #[cfg(feature = "devtools")]
             page_inspector.reattach_v8_sessions(backend, _restores);
             if let Some(commit) = main_document_commit {
-                journal.append(crate::runtime::PendingRendererOutputRecord::observation(
-                    None,
-                    crate::runtime::RendererProtocolObservation::MainDocumentCommit {
-                        source_document: source_document.expect(
+                journal.append(
+                    crate::runtime::PendingRendererOutputRecord::main_document_commit(
+                        source_document.expect(
                             "a committed related Page retains its native Document identity",
                         ),
                         commit,
-                    },
-                ));
+                        &self.document_runtime,
+                    ),
+                );
             }
             let scope = pin!(v8::HandleScope::new(isolate));
             let scope = &mut scope.init();

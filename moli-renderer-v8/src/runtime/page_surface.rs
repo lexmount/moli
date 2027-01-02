@@ -31,8 +31,10 @@ use std::{
 use tokio::sync::oneshot;
 
 mod auxiliary_document_response;
-pub(crate) use auxiliary_document_response::AuxiliaryDocumentResponseReceiver;
 pub use auxiliary_document_response::RendererAuxiliaryDocumentResponse;
+pub(crate) use auxiliary_document_response::{
+    AuxiliaryDocument, AuxiliaryDocumentResponseReceiver,
+};
 mod element_click;
 pub use element_click::{
     RendererElementClickError, RendererElementClickTarget, RendererPreparedPointerClick,
@@ -100,18 +102,22 @@ impl RendererDownloadBody {
 #[derive(Debug)]
 pub struct RendererSyntheticResponseBody {
     bytes: bytes::Bytes,
+    pub(crate) document_mime: moli_fetch::DocumentMimeSelection,
     lossy_text: std::sync::OnceLock<String>,
 }
 
 impl Clone for RendererSyntheticResponseBody {
     fn clone(&self) -> Self {
-        Self::from_bytes(self.bytes.clone())
+        Self {
+            document_mime: self.document_mime.clone(),
+            ..Self::from_bytes(self.bytes.clone())
+        }
     }
 }
 
 impl PartialEq for RendererSyntheticResponseBody {
     fn eq(&self, other: &Self) -> bool {
-        self.bytes == other.bytes
+        self.bytes == other.bytes && self.document_mime == other.document_mime
     }
 }
 
@@ -125,8 +131,13 @@ impl RendererSyntheticResponseBody {
     pub fn from_bytes(bytes: impl Into<bytes::Bytes>) -> Self {
         Self {
             bytes: bytes.into(),
+            document_mime: Default::default(),
             lossy_text: Default::default(),
         }
+    }
+
+    pub fn preserve_document_mime(&mut self, headers: &[(String, Vec<u8>)]) {
+        self.document_mime.select(headers);
     }
 
     pub fn text(&self) -> &str {
@@ -167,8 +178,9 @@ impl RendererSyntheticResponseBody {
     /// still need complete text and bytes before the next renderer step.
     pub fn into_navigation_response(
         self,
-        head: moli_fetch::ResponseHead,
+        mut head: moli_fetch::ResponseHead,
     ) -> crate::protocol_types::NavigationResponse {
+        head.network_metadata.document_mime = self.document_mime.clone();
         crate::protocol_types::NavigationResponse::from_head_and_materialized_body(
             head,
             self.into_response_body(),
@@ -320,8 +332,11 @@ pub struct RendererPendingSameDocumentNavigation {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct RendererPendingTopLevelHistoryTraversal {
-    pub delta: i64,
+pub enum RendererPendingTopLevelHistoryTraversal {
+    /// History.go() and its back/forward shortcuts are relative to the cursor.
+    Offset(i64),
+    /// The Navigation API selected a specific joint step before handoff.
+    Step(moli_session_history::SessionHistoryStepId),
 }
 
 /// A same-Document navigation captured together with the exact Document that
@@ -975,8 +990,8 @@ pub struct RendererMainDocumentCommit {
     /// Selected request referrer, including an explicitly suppressed empty value.
     pub document_referrer: Option<String>,
     pub timestamp: f64,
-    /// Browser-owned session-history cursor and length at this document's commit.
-    pub session_history_position: Option<moli_session_history::SessionHistoryPosition>,
+    /// Browser-selected operation and cursor for this document commit.
+    pub browser_history: Option<moli_page_types::BrowserHistoryUpdate>,
     /// Browser-selected related page group, including history restoration.
     pub browsing_context_group: Option<super::RendererBrowsingContextGroup>,
 }

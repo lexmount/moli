@@ -638,20 +638,6 @@ impl ScriptVm {
         self._context_host
             .borrow_mut()
             .take_completed_child_frame_navigation_loads()
-            .into_iter()
-            .map(
-                |snapshot| crate::protocol_types::ChildFrameNavigationSnapshot {
-                    frame_id: snapshot.frame_id,
-                    parent_frame_id: snapshot.parent_frame_id,
-                    loader_id: snapshot.loader_id,
-                    name: snapshot.name,
-                    url: snapshot.url,
-                    document_open_replacement: snapshot.document_open_replacement,
-                    security_origin_inherited: snapshot.security_origin_inherited,
-                    security_origin_opaque: snapshot.security_origin_opaque,
-                },
-            )
-            .collect()
     }
 
     #[cfg(test)]

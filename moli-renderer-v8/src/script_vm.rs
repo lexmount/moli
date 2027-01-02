@@ -2081,19 +2081,19 @@ impl ScriptVmPageRealmBootstrap {
             .as_ref()
             .map(|environment| &environment.policy_container)
             .unwrap_or(document_policy);
-        let initial_origin = initial_policy.sandbox.document_origin(
+        let security = crate::document_runtime::CommittedDocumentSecurity::for_navigation(
             &document_url,
             initial_environment
                 .as_ref()
                 .map(ScriptVmInitialDocumentEnvironment::origin),
+            initial_policy.clone(),
         );
         let mut frame_owner_store = FrameOwnerStore::default();
         frame_owner_store.ensure_main_frame(
             document_handle,
             document_url.clone(),
             document_base_url,
-            initial_origin.clone(),
-            initial_policy.clone(),
+            security,
             crate::types::SubresourcePolicyContext::default(),
             None,
         );
@@ -2180,12 +2180,10 @@ impl ScriptVmPageRealmBootstrap {
             // created yet, so this exact append point gives the Page FIFO the
             // same reset -> frame commit -> context-created order as Blink.
             environment.output_journal().append(
-                crate::runtime::PendingRendererOutputRecord::observation(
-                    None,
-                    crate::runtime::RendererProtocolObservation::MainDocumentCommit {
-                        source_document,
-                        commit,
-                    },
+                crate::runtime::PendingRendererOutputRecord::main_document_commit(
+                    source_document,
+                    commit,
+                    &document_runtime,
                 ),
             );
         }
@@ -2246,17 +2244,10 @@ impl ScriptVmPageRealmBootstrap {
             let context_host = context_host.borrow();
             let document_url = context_host.document_url().clone();
             let document_handle = context_host.document_handle();
-            crate::network::context::DocumentFetchContext::new(
-                crate::native_bridge::WindowDocumentOwner::Frame(main_document_owner),
-                document_url.clone(),
+            context_host.frame_document_fetch_context(
+                main_document_owner,
+                document_url,
                 context_host.document_base_url_for_handle(document_handle),
-                initial_origin,
-            )
-            .with_sandboxed_origin(
-                context_host
-                    .document_policy_container()
-                    .sandbox
-                    .forces_opaque_origin,
             )
         };
         let initial_document_loader =

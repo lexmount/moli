@@ -1272,7 +1272,7 @@ async fn popup_held_computed_style_wrapper_is_empty_after_loaded_navigation() {
     __popupLoadedComputedHeld.color,
     __popupLoadedComputedHeld.length > 200,
     String(__popupLoadedComputedReady),
-    popup.location.href === __popupLoadedComputedUrl
+    popup.location.href === 'about:blank'
   ].join('|');
 })()
 "#,
@@ -2086,7 +2086,7 @@ fn child_frame_target_selector_invalidation_uses_child_document_world() {
     </body>
   `);
   childDocument.close();
-  childWindow.history.replaceState(null, '', '#old');
+  childWindow.history.replaceState(null, '', new URL('#old', childWindow.location.href));
   globalThis.__childTargetFrame = frame;
   globalThis.__childTargetOldStyle =
     childWindow.getComputedStyle(childDocument.getElementById('old'));
@@ -2118,7 +2118,7 @@ fn child_frame_target_selector_invalidation_uses_child_document_world() {
             r#"
 (() => {
   const childWindow = globalThis.__childTargetFrame.contentWindow;
-  childWindow.history.replaceState(null, '', '#new');
+  childWindow.history.replaceState(null, '', new URL('#new', childWindow.location.href));
   const result = [
     globalThis.__childTargetOldStyle.color,
     globalThis.__childTargetNewStyle.color

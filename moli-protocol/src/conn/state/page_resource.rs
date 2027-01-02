@@ -8,36 +8,15 @@ use crate::conn::CapturedBody;
 pub(crate) struct MainDocumentResourceSnapshot {
     pub(crate) frame_id: String,
     pub(crate) url: Url,
-    pub(crate) response_headers: Vec<(String, Vec<u8>)>,
+    pub(crate) document_mime: Option<std::sync::Arc<moli_web_mime::MimeType>>,
     pub(crate) from_cache: bool,
     pub(crate) body: Option<CapturedBody>,
-}
-
-#[derive(Debug, Clone)]
-struct MainDocumentResourceEntry {
-    frame_id: String,
-    url: Url,
-    response_headers: Vec<(String, Vec<u8>)>,
-    from_cache: bool,
-    body: Option<CapturedBody>,
-}
-
-impl MainDocumentResourceEntry {
-    fn snapshot(&self) -> MainDocumentResourceSnapshot {
-        MainDocumentResourceSnapshot {
-            frame_id: self.frame_id.clone(),
-            url: self.url.clone(),
-            response_headers: self.response_headers.clone(),
-            from_cache: self.from_cache,
-            body: self.body.clone(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct TargetPageResourceStore {
     committed_loader_id: Option<String>,
-    main_documents: HashMap<String, MainDocumentResourceEntry>,
+    main_documents: HashMap<String, MainDocumentResourceSnapshot>,
 }
 
 impl TargetPageResourceStore {
@@ -46,7 +25,7 @@ impl TargetPageResourceStore {
         frame_id: String,
         loader_id: String,
         url: Url,
-        response_headers: Vec<(String, Vec<u8>)>,
+        document_mime: Option<std::sync::Arc<moli_web_mime::MimeType>>,
         from_cache: bool,
         body: CapturedBody,
     ) {
@@ -57,16 +36,16 @@ impl TargetPageResourceStore {
         let entry = self
             .main_documents
             .entry(loader_id.clone())
-            .or_insert_with(|| MainDocumentResourceEntry {
+            .or_insert_with(|| MainDocumentResourceSnapshot {
                 frame_id: frame_id.clone(),
                 url: url.clone(),
-                response_headers: response_headers.clone(),
+                document_mime: document_mime.clone(),
                 from_cache,
                 body: None,
             });
         entry.frame_id = frame_id;
         entry.url = url;
-        entry.response_headers = response_headers;
+        entry.document_mime = document_mime;
         entry.from_cache = from_cache;
         entry.body = Some(body);
     }
@@ -76,7 +55,7 @@ impl TargetPageResourceStore {
         frame_id: String,
         loader_id: String,
         url: Url,
-        response_headers: Vec<(String, Vec<u8>)>,
+        document_mime: Option<std::sync::Arc<moli_web_mime::MimeType>>,
         from_cache: bool,
         body: Option<CapturedBody>,
     ) {
@@ -88,10 +67,10 @@ impl TargetPageResourceStore {
         self.main_documents.clear();
         self.main_documents.insert(
             loader_id.clone(),
-            MainDocumentResourceEntry {
+            MainDocumentResourceSnapshot {
                 frame_id,
                 url,
-                response_headers,
+                document_mime,
                 from_cache,
                 body,
             },
@@ -106,7 +85,7 @@ impl TargetPageResourceStore {
         (self.committed_loader_id.as_deref() == Some(loader_id))
             .then(|| self.main_documents.get(loader_id))
             .flatten()
-            .map(MainDocumentResourceEntry::snapshot)
+            .cloned()
     }
 
     pub(crate) fn discard_uncommitted_loader(&mut self, loader_id: &str) {
@@ -143,7 +122,7 @@ mod tests {
             "FRAME".to_owned(),
             "LOADER-2".to_owned(),
             Url::parse("https://example.test/final").unwrap(),
-            vec![("content-type".to_owned(), b"text/html".to_vec())],
+            moli_web_mime::parse_mime_type("text/html").map(Into::into),
             true,
             body("source"),
         );
@@ -152,7 +131,7 @@ mod tests {
             "FRAME".to_owned(),
             "LOADER-2".to_owned(),
             Url::parse("https://example.test/final").unwrap(),
-            vec![("content-type".to_owned(), b"text/html".to_vec())],
+            moli_web_mime::parse_mime_type("text/html").map(Into::into),
             true,
             None,
         );
@@ -172,7 +151,7 @@ mod tests {
             "FRAME".to_owned(),
             "LOADER-1".to_owned(),
             Url::parse("https://example.test/one").unwrap(),
-            Vec::new(),
+            None,
             false,
             Some(body("one")),
         );
@@ -180,7 +159,7 @@ mod tests {
             "FRAME".to_owned(),
             "STALE".to_owned(),
             Url::parse("https://example.test/stale").unwrap(),
-            Vec::new(),
+            None,
             false,
             body("stale"),
         );
@@ -188,7 +167,7 @@ mod tests {
             "FRAME".to_owned(),
             "LOADER-2".to_owned(),
             Url::parse("https://example.test/two").unwrap(),
-            Vec::new(),
+            None,
             false,
             Some(body("two")),
         );
@@ -211,13 +190,12 @@ mod tests {
     fn body_that_finishes_after_commit_fills_the_committed_loader() {
         let mut store = TargetPageResourceStore::default();
         let url = Url::parse("https://example.test/streamed").unwrap();
-        let headers: Vec<(String, Vec<u8>)> =
-            vec![("content-type".to_owned(), b"text/html".to_vec())];
+        let mime = moli_web_mime::parse_mime_type("text/html").map(std::sync::Arc::new);
         store.commit_main_document(
             "FRAME".to_owned(),
             "LOADER".to_owned(),
             url.clone(),
-            headers.clone(),
+            mime.clone(),
             true,
             None,
         );
@@ -226,7 +204,7 @@ mod tests {
             "FRAME".to_owned(),
             "LOADER".to_owned(),
             url,
-            headers,
+            mime,
             true,
             body("late source"),
         );

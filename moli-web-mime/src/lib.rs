@@ -12,7 +12,8 @@ mod sniffing;
 mod video_codec;
 
 pub use classification::{
-    is_audio_mime, is_audio_mime_essence, is_binary_document_mime_type, is_css_mime,
+    DocumentMime, document_mime, is_audio_mime, is_audio_mime_essence,
+    is_binary_document_mime_type, is_binary_navigation_mime_type, is_css_mime,
     is_css_style_element_type_attribute, is_css_stylesheet_type_hint, is_dom_parser_xml_mime,
     is_font_mime, is_font_mime_essence, is_form_urlencoded_mime, is_html_document_mime,
     is_image_mime, is_image_mime_essence, is_javascript_mime, is_javascript_mime_essence,
@@ -38,6 +39,7 @@ pub use media::{
     media_source_tracks,
 };
 pub use media_capabilities::{MediaKind, is_valid_media_capabilities_mime_type};
+pub use moli_content_type::MimeType;
 pub use parse::{
     mime_charset, mime_essence, mime_parameter, normalize_web_api_mime_type, parse_mime,
     parse_mime_type, request_header_content_type_essence,

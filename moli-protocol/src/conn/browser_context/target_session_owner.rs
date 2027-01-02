@@ -182,7 +182,7 @@ pub(crate) struct TargetNavigationLoadInputs {
     pub(crate) fetch_subresource_interception: moli_core::page::SubresourceInterceptionClasses,
     pub(crate) permission_overrides: Vec<moli_core::page::PermissionOverrideRegistration>,
     main_document_commit_seed: Option<RendererMainDocumentCommitSeed>,
-    session_history_position: Option<moli_session_history::SessionHistoryPosition>,
+    browser_history: Option<moli_page_types::BrowserHistoryUpdate>,
     pub(crate) document_replacement: Option<crate::conn::CapturedPageReplacement>,
 }
 
@@ -216,11 +216,18 @@ impl TargetNavigationLoadInputs {
     pub(crate) fn main_document_commit_for_final_url(
         &self,
         final_url: &Url,
+        redirected: bool,
         network_error_page: Option<&NetworkErrorPageNavigation>,
     ) -> Option<RendererMainDocumentCommit> {
         self.main_document_commit_seed.as_ref().map(|seed| {
             let mut commit = seed.resolve(final_url, network_error_page);
-            commit.session_history_position = self.session_history_position;
+            commit.browser_history = self.browser_history.as_ref().map(|history| {
+                moli_page_types::BrowserHistoryUpdate::new(
+                    history.operation.clone(),
+                    history.position,
+                    redirected,
+                )
+            });
             commit
         })
     }
@@ -371,7 +378,7 @@ impl TargetNavigationLoadInputs {
                 .subresource_interception_config(),
             permission_overrides: Vec::new(),
             main_document_commit_seed: None,
-            session_history_position: Some(target.navigation_history.position_after_navigation()),
+            browser_history: Some(target.navigation_history.browser_history_update()),
             document_replacement: None,
         }
     }
@@ -444,7 +451,7 @@ impl TargetNavigationLoadInputs {
             fetch_subresource_interception: SubresourceInterceptionClasses::NONE,
             permission_overrides: Vec::new(),
             main_document_commit_seed: None,
-            session_history_position: None,
+            browser_history: None,
             document_replacement: None,
         }
     }
@@ -751,8 +758,8 @@ impl<'a> TargetSessionOwnerMut<'a> {
         )
     }
 
-    pub(super) fn mark_next_navigation_history_replace_current(&mut self) -> Option<()> {
-        self.target_mut().navigation_history.mark_replace_current();
+    pub(super) fn mark_next_navigation_history_reload(&mut self) -> Option<()> {
+        self.target_mut().navigation_history.mark_reload();
         Some(())
     }
 
@@ -769,7 +776,7 @@ impl<'a> TargetSessionOwnerMut<'a> {
     pub(super) fn record_session_history_update(
         &mut self,
         url: &Url,
-        history_update: moli_core::page::SessionHistoryUpdateKind,
+        history_update: &moli_page_types::SessionHistoryUpdate,
     ) -> Option<String> {
         let page_snapshot = self.page_snapshot();
         let title = page_snapshot
@@ -936,6 +943,7 @@ impl PageTargetHost {
         renderer_page: crate::conn::RendererPageResidenceIdentity,
         document: moli_core::RendererDocumentLifecycleIdentity,
         url: &Url,
+        committed: Option<&moli_page_types::CommittedHistoryEntry>,
     ) {
         let group = self.window_identity().name().group();
         if self.navigation_history.recorded_document == Some((renderer_page, document.document)) {
@@ -948,6 +956,7 @@ impl PageTargetHost {
         self.record_loaded_page_navigation_history_with_group(
             (url.to_string(), String::new()),
             Some(group),
+            committed,
         );
         self.navigation_history.recorded_document = Some((renderer_page, document.document));
     }
@@ -1168,7 +1177,11 @@ impl CdpConnection {
             .map(|(page, binding)| (page, binding.renderer_document_identity()));
         host.commit_loaded_navigation_document_state(main_document_commit, target_url);
         if let Some((page, document)) = prepared_source {
-            host.record_native_navigation_history(page, document, target_url);
+            let committed = main_document_commit
+                .browser_history
+                .as_ref()
+                .and_then(|history| history.committed());
+            host.record_native_navigation_history(page, document, target_url, committed);
         }
         Some(())
     }
@@ -2500,6 +2513,11 @@ impl CdpConnection {
                         .runtime_slot
                         .accepts_pending_document_navigation_event(token)
                 {
+                    // Fetch continuations can hand off a live stream without a
+                    // background completion turn. Release the navigation's
+                    // cancellation handles before its cleanup can abort the download.
+                    host.runtime_slot
+                        .settle_background_navigation_completion(token);
                     host.runtime_slot
                         .page_slot_mut()
                         .clear_pending_navigation_url();
@@ -2659,12 +2677,12 @@ impl CdpConnection {
             .can_reset_navigation_history()
     }
 
-    pub(crate) fn mark_next_navigation_history_replace_current_for_owner(
+    pub(crate) fn mark_next_navigation_history_reload_for_owner(
         &mut self,
         owner: &CommandOwnerScope,
     ) -> Option<()> {
         self.target_session_owner_mut_for_owner(owner)?
-            .mark_next_navigation_history_replace_current()
+            .mark_next_navigation_history_reload()
     }
 
     pub(crate) fn mark_next_auxiliary_navigation_history_for_owner(
@@ -2674,7 +2692,8 @@ impl CdpConnection {
     ) -> Option<()> {
         let mut target = self.target_session_owner_mut_for_owner(owner)?;
         let state = target.target_mut();
-        if kind == moli_core::page::RendererAuxiliaryNavigationKind::Assign
+        use moli_core::page::RendererAuxiliaryNavigationKind::{Assign, Replace};
+        if matches!(kind, Assign | Replace)
             && (state
                 .document
                 .initial_empty_document_state()
@@ -2733,6 +2752,7 @@ impl CdpConnection {
         url: &Url,
         commit: moli_page_types::SessionHistoryCommit,
         position: moli_session_history::SessionHistoryPosition,
+        entry: moli_page_types::CommittedHistoryEntry,
     ) {
         let Some(page) = self.renderer_page_residence_identity_for_owner(owner) else {
             return;
@@ -2753,7 +2773,8 @@ impl CdpConnection {
             .and_then(|_| host.document.title.take());
         host.navigation_history
             .mark_viewport_commit(commit, position);
-        host.record_native_navigation_history(page, document, url);
+        // The viewport already supplied the resolved document sequence.
+        host.record_native_navigation_history(page, document, url, Some(&entry));
         if let Some(title) = adopted_title {
             host.commit_document_title(title);
         }
@@ -2776,31 +2797,28 @@ impl CdpConnection {
         // traversals at all. Queuing a native command is not a commit.
         if let moli_core::page::SessionHistoryUpdateKind::Traverse { delta } = update.update
             && delta != 0
-            && let Ok(source_index) =
-                usize::try_from(update.position.index() as i128 - i128::from(delta))
-            && !update.root_entry_steps.contains(&source_index)
+            && !target_owner
+                .target_mut()
+                .navigation_history
+                .shares_current_root(update.position.index())
         {
             target_owner
                 .runtime_slot_mut()
                 .supersede_buffered_navigation();
         }
-        target_owner.record_session_history_update(&url, update.update.clone());
-        target_owner
-            .target_mut()
-            .navigation_history
-            .synchronize_root_entry_url(&update.root_entry_steps, &update.root_url);
-        let (index, entries) = target_owner.target_mut().navigation_history.snapshot();
-        if (index, entries.len()) != (update.position.index(), update.position.length()) {
+        target_owner.record_session_history_update(&url, update);
+        let (index, length) = target_owner.target_mut().navigation_history.position();
+        if (index, length) != (update.position.index(), update.position.length()) {
             tracing::error!(
                 browser_index = index,
-                browser_length = entries.len(),
+                browser_length = length,
                 renderer_index = update.position.index(),
                 renderer_length = update.position.length(),
                 "browser and renderer joint history positions diverged"
             );
         }
         debug_assert_eq!(
-            (index, entries.len()),
+            (index, length),
             (update.position.index(), update.position.length()),
             "browser and renderer joint history positions must agree"
         );
@@ -2987,7 +3005,7 @@ mod tests {
                 secure_context_type: "Secure".to_owned(),
                 document_referrer: None,
                 timestamp: 0.0,
-                session_history_position: None,
+                browser_history: None,
                 browsing_context_group: None,
             };
             let slot = conn
@@ -3056,6 +3074,7 @@ mod tests {
                     page,
                     document,
                     &Url::parse("about:blank").unwrap(),
+                    None,
                 );
             let after = conn
                 .target_session_owner_navigation_history_snapshot_for_owner(&owner)
@@ -3870,7 +3889,7 @@ mod tests {
             secure_context_type: "Secure".to_owned(),
             document_referrer: None,
             timestamp: 0.0,
-            session_history_position: None,
+            browser_history: None,
             browsing_context_group: None,
         };
         background
@@ -3916,7 +3935,7 @@ mod tests {
                 "https://old.example/".to_owned(),
                 "old".to_owned(),
             ));
-            target.navigation_history.mark_replace_current();
+            target.navigation_history.mark_reload();
         }
         let identity = crate::conn::PageTargetIdentity::new("BID-background", "TID-background");
         let mut conn = CdpConnection::new();
@@ -4100,7 +4119,7 @@ mod tests {
             secure_context_type: "InsecureScheme".into(),
             document_referrer: None,
             timestamp: 1.0,
-            session_history_position: None,
+            browser_history: None,
             browsing_context_group: None,
         });
         assert!(slot.register_renderer_document_commit(
@@ -4110,6 +4129,31 @@ mod tests {
             None,
             None,
         ));
+        use futures_util::FutureExt;
+        let mut start = |id, method: &str, params| {
+            let request = serde_json::json!({
+                "id": id, "sessionId": "SID-native-output", "method": method, "params": params,
+            });
+            let crate::conn::CdpCommandTaskStep::Pending(command) =
+                conn.start_command_dispatch(&request.to_string())
+            else {
+                panic!("{method} should be waiting for the prepared Document");
+            };
+            Box::pin(command.wait())
+        };
+        let mut evaluate = start(
+            1,
+            "Runtime.evaluate",
+            serde_json::json!({"expression":"42"}),
+        );
+        let mut navigate = start(
+            2,
+            "Page.navigate",
+            serde_json::json!({"url":"about:blank#next"}),
+        );
+        assert!(evaluate.as_mut().now_or_never().is_none());
+        assert!(navigate.as_mut().now_or_never().is_none());
+
         let pending = conn
             .pending_target_page_residence_identity_for_owner(&owner)
             .unwrap();
@@ -4130,6 +4174,10 @@ mod tests {
                 .observe_prepared_renderer_document_commit(&fact, source),
             Some(true)
         );
+        // Native publication lets the next navigation replace this parser.
+        // Evaluation still needs full adoption and cannot delay replacement.
+        assert!(navigate.as_mut().now_or_never().is_some());
+        assert!(evaluate.as_mut().now_or_never().is_none());
         let attachment = conn
             .target_page_output_attachment_for_renderer_page(&owner, renderer_page)
             .unwrap();

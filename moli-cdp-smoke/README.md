@@ -689,14 +689,30 @@ Chromium three times. Ordinary and intercepted 204/205 responses retain the
 Document, realm, form values, and navigation history, emit exactly one matching
 `Network.loadingFailed` with `net::ERR_ABORTED` and `canceled=true`, and never
 emit DOMContentLoaded for the attempted loader. Attachments retain
-`isDownload=true` even with status 204/205. Moli still commits binary responses
-as external Documents where Chromium retains the old Document; that case
-asserts internally coherent response/lifecycle evidence and records the
-engine-selected outcome rather than claiming parity. For a 404
-attachment, both engines preserve `isDownload` and the HTTP response evidence,
-while Chromium commits an error Document with `net::ERR_INVALID_RESPONSE` and
-Moli retains the prior Document with `net::ERR_ABORTED`; that difference is
-also recorded rather than hidden behind an exact error-string assertion.
+`isDownload=true` even with status 204/205. An octet-stream response keeps
+the current Document and starts a download. A 404 attachment reports both
+`isDownload=true` and `net::ERR_INVALID_RESPONSE`.
+
+The SVG matrix runs the same 18 cases on Moli and Chromium 156.0.8078.79.
+Each of `Page.navigate`, link clicks and iframe navigations loads the same
+SVG directly and through response-stage interception. With
+`Fetch.continueResponse`, changing the exposed Content-Type to
+`application/octet-stream` preserves the SVG parser and Network MIME.
+With `Fetch.fulfillRequest`, that MIME triggers a download of the same bytes.
+Both paths run with and without an earlier `Fetch.getResponseBody` call.
+A second CDP session edits the headers of a request-stage fulfillment for
+each entry point. The SVG contains a Windows-1252 title so that the same
+cases check which charset the renderer and Network use. For network-backed
+top-level loads, the suite also reads and searches the original source.
+Each case checks the active Document, exposed headers, MIME and the Network
+terminal for the matching request. Download cases also check the saved bytes.
+
+Run the same assertions on both engines from the repository root.
+
+```sh
+uv run --project moli-cdp-smoke moli-cdp-smoke --browser chromium --group navigation-outcomes
+uv run --project moli-cdp-smoke moli-cdp-smoke --browser moli --group navigation-outcomes
+```
 
 The expanded `target-semantics` group was calibrated on 2026-08-26 against
 Debian `/usr/bin/chromium` 145.0.7632.116 and then run unchanged against Moli.

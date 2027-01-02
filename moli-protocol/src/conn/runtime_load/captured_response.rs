@@ -6,7 +6,8 @@ use super::*;
 /// this value ends protocol state access; preparation owns all of its waits.
 pub(crate) struct PreparedCapturedNavigationResponse {
     engine: NavigationEngine,
-    page_reservation: Option<RendererDocumentPreparationTarget>,
+    outcome: NavigationOutcome,
+    reservation: Option<RendererDocumentPreparationTarget>,
     load_inputs: TargetNavigationLoadInputs,
     requested_url: Url,
     request_method: String,
@@ -48,46 +49,28 @@ impl PreparedCapturedNavigationResponse {
             .resource
             .fetch_result
             .into_parts_with_observation_journal();
-        if response_status_has_no_content(head.status) {
-            return Ok(no_content_navigation_from_response(
-                head,
-                network_observation_journal,
-                &self.body_progress_source,
-            ));
+        NavigationPreparation {
+            load_inputs: &self.load_inputs,
+            requested_url: self.requested_url,
+            request_method: self.request_method,
+            request_headers: self.request_headers,
+            reserved_service_worker_client: self.resource.reserved_service_worker_client,
+            body_progress_source: self.body_progress_source,
+            reply_boundary: RendererReplyBoundary::Stage,
         }
-        if moli_web_mime::response_headers_indicate_raw_document(&head.headers) {
-            complete_auxiliary_download_response(&self.load_inputs, head.clone());
-            let body = body
-                .process_in_worker(|body| body.materialize_bytes())
-                .await
-                .context("failed to materialize captured download body")?;
-            return Ok(NavigationLoadOutcome::download(
-                CdpConnection::build_download_from_raw_response(
-                    RawResponse::from_head_and_body(head, body),
-                    network_observation_journal,
-                    &self.body_progress_source,
-                ),
-            ));
-        }
-        prepare_navigation_from_captured_raw_response_with_engine_async(
+        .execute(
             &mut self.engine,
-            self.page_reservation
-                .expect("a Document response must reserve its renderer Page"),
-            &self.load_inputs,
-            self.requested_url,
-            self.request_method,
-            self.request_headers,
-            self.resource.reserved_service_worker_client,
+            self.outcome,
+            self.reservation,
             head,
-            body,
-            self.body_progress_source,
+            NavigationBody::Captured {
+                body,
+                synthetic: false,
+            },
             network_observation_journal,
             None,
-            false,
-            RendererReplyBoundary::Stage,
         )
         .await
-        .map(NavigationLoadOutcome::response_commit_ready)
     }
 }
 
@@ -208,6 +191,10 @@ impl CdpConnection {
     ) -> Result<TargetNavigationLoadInputs> {
         let load_inputs = self.navigation_load_inputs_for_navigation(token, navigation)?;
         if let Some(kind) = interception {
+            if let InterceptedResponseKind::Continue { previous_headers } = kind {
+                head.network_metadata
+                    .preserve_document_mime(previous_headers);
+            }
             let client =
                 self.ensure_resource_request_client_for_navigation_load_inputs(&load_inputs)?;
             let reports = apply_intercepted_navigation_response_effects(
@@ -238,14 +225,16 @@ impl CdpConnection {
         body_progress_source: MainDocumentBodyProgressSource,
     ) -> PreparedCapturedNavigationResponse {
         let engine = self.navigation_engine_handle_for_load_inputs(&load_inputs);
-        let (head, _) = resource.fetch_result.response();
-        let page_reservation =
-            (!moli_web_mime::response_headers_indicate_raw_document(&head.headers)
-                && !response_status_has_no_content(head.status))
+        let mut resource = resource;
+        let (head, body) = resource.fetch_result.response_mut();
+        let outcome = NavigationPlan::captured(head, body.len());
+        let reservation = outcome
+            .commits_document()
             .then(|| self.reserve_renderer_page_for_owner(owner, &load_inputs, &engine));
         PreparedCapturedNavigationResponse {
             engine,
-            page_reservation,
+            outcome,
+            reservation,
             load_inputs,
             requested_url,
             request_method,

@@ -289,250 +289,63 @@ async fn assert_child_location_navigation_stays_window_local(
         )
         .await?;
 
-    assert!(
-        page.serialize_html_async()
-            .await
-            .unwrap()
-            .contains(&format!("data-mode=\"{mode}\"")),
-        "{}",
-        page.serialize_html_async().await.unwrap()
-    );
-    assert!(
-        page.serialize_html_async()
-            .await
-            .unwrap()
-            .contains("data-top-location-unchanged=\"true\""),
-        "{}",
-        page.serialize_html_async().await.unwrap()
-    );
-    // The iframe's src navigation has not committed when the fixture navigates
-    // its Window. Replacing the initial empty Document keeps joint history stable.
-    assert!(
-        page.serialize_html_async()
-            .await
-            .unwrap()
-            .contains("data-top-history-unchanged=\"true\""),
-        "{}",
-        page.serialize_html_async().await.unwrap()
-    );
-    assert!(
-        page.serialize_html_async()
-            .await
-            .unwrap()
-            .contains("data-child-history-unchanged=\"true\"")
-    );
-    assert!(
-        page.serialize_html_async()
-            .await
-            .unwrap()
-            .contains("data-child-current-entry-index=\"0\""),
-        "{}",
-        page.serialize_html_async().await.unwrap()
-    );
-    assert!(
-        page.serialize_html_async()
-            .await
-            .unwrap()
-            .contains("data-child-history-state-null=\"true\"")
-    );
-    assert!(
-        page.serialize_html_async()
-            .await
-            .unwrap()
-            .contains(&format!("data-child-current-entry-url=\"{}\"", final_url)),
-        "{}",
-        page.serialize_html_async().await.unwrap()
-    );
-    assert!(
-        page.serialize_html_async()
-            .await
-            .unwrap()
-            .contains(&format!("data-child-location-href=\"{}\"", final_url)),
-        "{}",
-        page.serialize_html_async().await.unwrap()
-    );
-    assert!(
-        page.serialize_html_async()
-            .await
-            .unwrap()
-            .contains(&format!(
-                "data-child-document-location-immediate=\"{}\"",
-                final_url
-            )),
-        "{}",
-        page.serialize_html_async().await.unwrap()
-    );
-    assert!(
-        page.serialize_html_async()
-            .await
-            .unwrap()
-            .contains(&format!(
-                "data-child-document-url-immediate=\"{}\"",
-                initial_url
-            )),
-        "{}",
-        page.serialize_html_async().await.unwrap()
-    );
-    assert!(
-        page.serialize_html_async()
-            .await
-            .unwrap()
-            .contains("data-window-same-immediate=\"true\"")
-    );
-    assert!(
-        page.serialize_html_async()
-            .await
-            .unwrap()
-            .contains("data-document-same-immediate=\"true\"")
-    );
-    assert!(
-        page.serialize_html_async()
-            .await
-            .unwrap()
-            .contains("data-window-document-same-immediate=\"true\"")
-    );
-    assert!(
-        page.serialize_html_async()
-            .await
-            .unwrap()
-            .contains("data-document-default-view-same-immediate=\"true\"")
-    );
-    assert!(
-        page.serialize_html_async()
-            .await
-            .unwrap()
-            .contains("data-default-view-document-same-immediate=\"true\"")
-    );
-    assert!(
-        page.serialize_html_async()
-            .await
-            .unwrap()
-            .contains("data-child-document-still-committed-immediate=\"true\"")
-    );
-    assert!(
-        page.serialize_html_async()
-            .await
-            .unwrap()
-            .contains("data-window-same-pending-microtask=\"true\"")
-    );
-    assert!(
-        page.serialize_html_async()
-            .await
-            .unwrap()
-            .contains("data-document-same-pending-microtask=\"true\"")
-    );
-    assert!(
-        page.serialize_html_async()
-            .await
-            .unwrap()
-            .contains("data-window-document-same-pending-microtask=\"true\"")
-    );
-    assert!(
-        page.serialize_html_async()
-            .await
-            .unwrap()
-            .contains("data-document-default-view-same-pending-microtask=\"true\"")
-    );
-    assert!(
-        page.serialize_html_async()
-            .await
-            .unwrap()
-            .contains("data-default-view-document-same-pending-microtask=\"true\"")
-    );
-    assert!(
-        page.serialize_html_async()
-            .await
-            .unwrap()
-            .contains("data-child-location-target-pending-microtask=\"true\"")
-    );
-    assert!(
-        page.serialize_html_async()
-            .await
-            .unwrap()
-            .contains(&format!(
-                "data-child-document-location-pending-microtask=\"{}\"",
-                final_url
-            )),
-        "{}",
-        page.serialize_html_async().await.unwrap()
-    );
-    assert!(
-        page.serialize_html_async()
-            .await
-            .unwrap()
-            .contains(&format!(
-                "data-child-document-url-pending-microtask=\"{}\"",
-                initial_url
-            )),
-        "{}",
-        page.serialize_html_async().await.unwrap()
-    );
-    assert!(
-        page.serialize_html_async()
-            .await
-            .unwrap()
-            .contains("data-child-document-still-committed-pending-microtask=\"true\"")
-    );
-    assert!(
-        page.serialize_html_async()
-            .await
-            .unwrap()
-            .contains("data-window-same-after-load=\"true\"")
-    );
-    assert!(
-        page.serialize_html_async()
-            .await
-            .unwrap()
-            .contains("data-document-replaced-after-load=\"true\"")
-    );
-    assert!(
-        page.serialize_html_async()
-            .await
-            .unwrap()
-            .contains("data-window-document-same-after-load=\"true\"")
-    );
-    assert!(
-        page.serialize_html_async()
-            .await
-            .unwrap()
-            .contains("data-document-default-view-same-after-load=\"true\"")
-    );
-    assert!(
-        page.serialize_html_async()
-            .await
-            .unwrap()
-            .contains("data-default-view-document-same-after-load=\"true\"")
-    );
-    assert!(
-        page.serialize_html_async()
-            .await
-            .unwrap()
-            .contains(&format!(
-                "data-child-document-location-after-load=\"{}\"",
-                final_url
-            )),
-        "{}",
-        page.serialize_html_async().await.unwrap()
-    );
-    assert!(
-        page.serialize_html_async()
-            .await
-            .unwrap()
-            .contains(&format!(
-                "data-child-document-url-after-load=\"{}\"",
-                final_url
-            )),
-        "{}",
-        page.serialize_html_async().await.unwrap()
-    );
-    assert!(
-        page.serialize_html_async()
-            .await
-            .unwrap()
-            .contains("data-child-document-text-after-load=\"delayed\"")
-    );
-
+    let html = page.serialize_html_async().await.unwrap();
+    assert_html_contains_attr(&html, "data-mode", mode);
+    // The first src is still pending. Replacing the initial empty document
+    // keeps the joint cursor and the outgoing Window stable until commit.
+    for attr in [
+        "data-top-location-unchanged",
+        "data-top-history-unchanged",
+        "data-child-history-unchanged",
+        "data-child-history-state-null",
+        "data-window-same-after-load",
+        "data-document-replaced-after-load",
+        "data-window-document-same-after-load",
+        "data-document-default-view-same-after-load",
+        "data-default-view-document-same-after-load",
+    ] {
+        assert_html_contains_attr(&html, attr, "true");
+    }
+    assert_pending_child_document(&html, initial_url);
+    assert_html_contains_attr(&html, "data-child-current-entry-index", "0");
+    for attr in [
+        "data-child-current-entry-url",
+        "data-child-location-href",
+        "data-child-document-location-immediate",
+        "data-child-document-location-pending-microtask",
+    ] {
+        assert_html_contains_attr(&html, attr, initial_url);
+    }
+    assert_html_contains_attr(&html, "data-child-document-location-after-load", &final_url);
+    assert_html_contains_attr(&html, "data-child-document-url-after-load", &final_url);
+    assert_html_contains_attr(&html, "data-child-document-text-after-load", "delayed");
     Ok(())
+}
+
+fn assert_pending_child_document(html: &str, initial_url: &str) {
+    for phase in ["immediate", "pending-microtask"] {
+        for attr in [
+            "window-same",
+            "document-same",
+            "window-document-same",
+            "document-default-view-same",
+            "default-view-document-same",
+            "child-document-still-committed",
+        ] {
+            assert_html_contains_attr(html, &format!("data-{attr}-{phase}"), "true");
+        }
+        assert_html_contains_attr(
+            html,
+            &format!("data-child-document-url-{phase}"),
+            initial_url,
+        );
+    }
+    assert_html_contains_attr(html, "data-child-location-pending-microtask", initial_url);
+    assert_html_contains_attr(
+        html,
+        "data-child-location-target-pending-microtask",
+        "false",
+    );
 }
 
 #[tokio::test]
@@ -678,8 +491,8 @@ async fn assert_child_location_component_keeps_committed_document_until_load(
         )))
         .await?;
     let initial_url = server.url("/compat/window-child-browsing-context-target-name-a");
-    let final_is_cross_origin =
-        Url::parse(&initial_url)?.origin() != Url::parse(final_url)?.origin();
+    let initial = Url::parse(&initial_url)?;
+    let final_is_cross_origin = initial.origin() != Url::parse(final_url)?.origin();
     let wait_expression = if final_is_cross_origin {
         format!(
             "document.body.getAttribute('data-child-location-after-load') === '{}'",
@@ -698,25 +511,10 @@ async fn assert_child_location_component_keeps_committed_document_until_load(
 
     let html = page.serialize_html_async().await.unwrap();
     assert!(html.contains(&format!("data-mode=\"{mode}\"")), "{}", html);
-    for attr in [
-        "data-window-same-immediate=\"true\"",
-        "data-document-same-immediate=\"true\"",
-        "data-window-document-same-immediate=\"true\"",
-        "data-document-default-view-same-immediate=\"true\"",
-        "data-default-view-document-same-immediate=\"true\"",
-        "data-child-document-still-committed-immediate=\"true\"",
-        "data-child-location-target-immediate=\"true\"",
-        "data-window-same-pending-microtask=\"true\"",
-        "data-document-same-pending-microtask=\"true\"",
-        "data-window-document-same-pending-microtask=\"true\"",
-        "data-document-default-view-same-pending-microtask=\"true\"",
-        "data-default-view-document-same-pending-microtask=\"true\"",
-        "data-child-document-still-committed-pending-microtask=\"true\"",
-        "data-child-location-target-pending-microtask=\"true\"",
-        "data-document-replaced-after-load=\"true\"",
-    ] {
-        assert!(html.contains(attr), "{attr}\n{html}");
-    }
+    assert_pending_child_document(&html, &initial_url);
+    assert_html_contains_attr(&html, "data-child-location-immediate", &initial_url);
+    assert_html_contains_attr(&html, "data-child-location-target-immediate", "false");
+    assert_html_contains_attr(&html, "data-document-replaced-after-load", "true");
     if final_is_cross_origin {
         for attr in [
             "data-child-content-document-null-after-load=\"true\"",
@@ -742,33 +540,20 @@ async fn assert_child_location_component_keeps_committed_document_until_load(
         }
         assert_html_contains_attr(&html, "data-child-document-text-after-load", final_text);
     }
-    for attr in [
-        ("data-child-location-immediate", final_url),
-        ("data-child-location-pending-microtask", final_url),
-        ("data-child-location-after-load", final_url),
-        ("data-child-document-url-immediate", &initial_url),
-        ("data-child-document-url-pending-microtask", &initial_url),
-    ] {
-        assert_html_contains_attr(&html, attr.0, attr.1);
+    for phase in ["immediate", "pending-microtask"] {
+        assert_html_contains_attr(
+            &html,
+            &format!("data-child-pathname-{phase}"),
+            initial.path(),
+        );
+        assert_html_contains_attr(&html, &format!("data-child-search-{phase}"), "");
     }
     if !final_is_cross_origin {
         assert_html_contains_attr(&html, "data-child-document-url-after-load", final_url);
     }
-    for attr in [
-        "data-child-pathname-immediate",
-        "data-child-pathname-pending-microtask",
-        "data-child-pathname-after-load",
-    ] {
-        assert_html_contains_attr(&html, attr, final_pathname);
-    }
-    for attr in [
-        "data-child-search-immediate",
-        "data-child-search-pending-microtask",
-        "data-child-search-after-load",
-    ] {
-        assert_html_contains_attr(&html, attr, final_search);
-    }
-
+    assert_html_contains_attr(&html, "data-child-location-after-load", final_url);
+    assert_html_contains_attr(&html, "data-child-pathname-after-load", final_pathname);
+    assert_html_contains_attr(&html, "data-child-search-after-load", final_search);
     Ok(())
 }
 

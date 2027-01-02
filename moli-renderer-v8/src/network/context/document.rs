@@ -49,7 +49,6 @@ pub struct DocumentResourceLoaderDiagnostics {
 
 pub(crate) struct DocumentResourceLoaderAuthority {
     creation_url: url::Url,
-    allows_local_files: bool,
     id: u64,
     lifecycle: Mutex<DocumentResourceLoaderLifecycle>,
     loads: ResourceLoadRegistry,
@@ -58,14 +57,24 @@ pub(crate) struct DocumentResourceLoaderAuthority {
 struct DocumentResourceLoaderLifecycle {
     state: DocumentResourceLoaderState,
     context: DocumentFetchContext,
+    allows_local_files: bool,
+    web_security_disabled: bool,
     network_output: crate::network::ResourceNetworkOutput,
     frame_id: Option<String>,
 }
 
-impl DocumentResourceLoaderAuthority {
-    pub(crate) fn allows_local_files(&self) -> bool {
+impl DocumentResourceLoaderLifecycle {
+    fn allows_local_files(&self) -> bool {
         self.allows_local_files
-            && self.lifecycle.lock().state == DocumentResourceLoaderState::Active
+            && (self.web_security_disabled || !self.context.has_sandboxed_origin())
+    }
+}
+
+impl DocumentResourceLoaderAuthority {
+    pub(in crate::network) fn allows_local_files(&self, admitted_access: Option<bool>) -> bool {
+        let lifecycle = self.lifecycle.lock();
+        lifecycle.state == DocumentResourceLoaderState::Active
+            && admitted_access.unwrap_or_else(|| lifecycle.allows_local_files())
     }
 }
 
@@ -222,20 +231,14 @@ impl DocumentResourceLoader {
     }
 
     fn new_with_file_access(
-        mut request_client: ResourceRequestClient,
+        request_client: ResourceRequestClient,
         task_runner: RendererResourceTaskRunner,
         context: DocumentFetchContext,
         allows_local_files: bool,
     ) -> Self {
-        if request_client.browser_site_context().is_none() {
-            let browser_site_context = BrowserCookieFacadeContext::default()
-                .with_site_for_cookies_url(context.document_url())
-                .with_top_frame_origin_url(context.document_url());
-            request_client = request_client.with_browser_site_context(browser_site_context);
-        }
-        let allows_local_files = allows_local_files
-            && !request_client.local_file_policy().blocks_host_file_access()
-            && (!context.has_sandboxed_origin() || request_client.web_security_disabled());
+        let request_client = Self::with_default_site_context(request_client, &context);
+        let allows_local_files =
+            allows_local_files && !request_client.local_file_policy().blocks_host_file_access();
         let loads = ResourceLoadRegistry::new(task_runner);
         let authority = Arc::new(DocumentResourceLoaderAuthority {
             creation_url: context.document_url().clone(),
@@ -245,11 +248,12 @@ impl DocumentResourceLoader {
             lifecycle: Mutex::new(DocumentResourceLoaderLifecycle {
                 state: DocumentResourceLoaderState::Active,
                 context,
+                allows_local_files,
+                web_security_disabled: request_client.web_security_disabled(),
                 network_output: Default::default(),
                 frame_id: None,
             }),
             loads,
-            allows_local_files,
         });
         Self {
             request_client: request_client.with_document_authority(&authority),
@@ -257,12 +261,34 @@ impl DocumentResourceLoader {
         }
     }
 
-    fn from_navigation_seed(context: DocumentFetchContext, seed: DocumentFetchContextSeed) -> Self {
-        let mut request_client = ResourceRequestClient::for_committed_navigation(&seed);
+    fn with_default_site_context(
+        client: ResourceRequestClient,
+        context: &DocumentFetchContext,
+    ) -> ResourceRequestClient {
+        if client.browser_site_context().is_some() {
+            return client;
+        }
+        client.with_browser_site_context(
+            BrowserCookieFacadeContext::default()
+                .with_site_for_cookies_url(context.document_url())
+                .with_top_frame_origin_url(context.document_url()),
+        )
+    }
+
+    fn navigation_client(
+        context: &DocumentFetchContext,
+        seed: &DocumentFetchContextSeed,
+    ) -> ResourceRequestClient {
+        assert_eq!(
+            seed.final_url(),
+            context.document_url(),
+            "committed Document context must match its navigation seed final URL"
+        );
+        let mut request_client = ResourceRequestClient::for_committed_navigation(seed);
         if let Some(browser_site_context) = seed.shared_browser_site_context() {
             request_client = request_client.with_shared_browser_site_context(browser_site_context);
         }
-        Self::new(request_client, seed.resource_task_runner(), context)
+        request_client
     }
 
     pub(crate) fn for_committed_document(
@@ -271,25 +297,25 @@ impl DocumentResourceLoader {
     ) -> Self {
         match source {
             DocumentResourceAuthoritySource::Navigation(seed) => {
-                assert_eq!(
-                    seed.final_url(),
-                    context.document_url(),
-                    "committed Document context must match its navigation seed final URL"
-                );
-                Self::from_navigation_seed(context, seed)
+                let client = Self::navigation_client(&context, &seed);
+                Self::new(client, seed.resource_task_runner(), context)
             }
             DocumentResourceAuthoritySource::Inherited(loader) => loader.fork_for_document(context),
         }
     }
 
-    pub(crate) fn fork_for_document(&self, context: DocumentFetchContext) -> Self {
+    fn inherits_file_access(&self, context: &DocumentFetchContext) -> bool {
         let url = context.document_url();
         // Only synthetic Documents that inherit a creator's environment,
         // including a replacement by document.open(), inherit file access.
-        let inherits_files = self.authority.allows_local_files()
+        self.authority.allows_local_files(None)
             && (moli_url::is_about_blank(url)
                 || moli_url::is_about_srcdoc(url)
-                || url == self.fetch_context().document_url());
+                || url == self.fetch_context().document_url())
+    }
+
+    pub(crate) fn fork_for_document(&self, context: DocumentFetchContext) -> Self {
+        let inherits_files = self.inherits_file_access(&context);
         Self::new_with_file_access(
             self.request_client.clone(),
             self.task_runner(),
@@ -363,6 +389,48 @@ impl DocumentResourceLoader {
         self.authority.lifecycle.lock().context.clone()
     }
 
+    /// A popup's first response can finalize its provisional Document in
+    /// place. Keep the existing load registry and consume the response's
+    /// transport and file grant for future loads only.
+    pub(crate) fn finalize_initial_popup_navigation(
+        &mut self,
+        context: DocumentFetchContext,
+        source: DocumentResourceAuthoritySource,
+    ) {
+        let (client, file_access) = match source {
+            DocumentResourceAuthoritySource::Navigation(seed) => {
+                let client = Self::navigation_client(&context, &seed);
+                let access = client.commits_file_document(context.document_url());
+                (client, access)
+            }
+            DocumentResourceAuthoritySource::Inherited(creator) => {
+                let access = creator.inherits_file_access(&context);
+                (creator.request_client, access)
+            }
+        };
+        let client = Self::with_default_site_context(client, &context);
+        let mut lifecycle = self.authority.lifecycle.lock();
+        assert_eq!(lifecycle.state, DocumentResourceLoaderState::Active);
+        assert_eq!(lifecycle.context.owner(), context.owner());
+        lifecycle.allows_local_files =
+            file_access && !client.local_file_policy().blocks_host_file_access();
+        lifecycle.web_security_disabled = client.web_security_disabled();
+        self.request_client = client.with_document_authority(&self.authority);
+        lifecycle.context = context;
+    }
+
+    /// Existing requests keep their captured environment. Only future
+    /// requests from this exact Document observe the final navigation origin.
+    pub(crate) fn finalize_navigation_origin(
+        &self,
+        owner: crate::native_bridge::WindowDocumentOwner,
+        origin: crate::document_runtime::DocumentOrigin,
+    ) {
+        let mut lifecycle = self.authority.lifecycle.lock();
+        assert_eq!(lifecycle.context.owner(), owner);
+        lifecycle.context.set_committed_origin(origin);
+    }
+
     #[cfg(test)]
     pub(crate) fn owner(&self) -> crate::native_bridge::WindowDocumentOwner {
         self.authority.lifecycle.lock().context.owner()
@@ -389,13 +457,17 @@ impl DocumentResourceLoader {
         disposition: ResourceLoadDisposition,
         cancel_handle: Option<moli_fetch::FetchCancelHandle>,
     ) -> Option<ResourceLoadLease> {
-        if self.state() != DocumentResourceLoaderState::Active {
-            return None;
-        }
+        let file_access = {
+            let lifecycle = self.authority.lifecycle.lock();
+            if lifecycle.state != DocumentResourceLoaderState::Active {
+                return None;
+            }
+            lifecycle.allows_local_files()
+        };
         self.authority.loads.register(
             kind,
             disposition,
-            self.request_client.frozen_request_client(),
+            self.request_client.for_document_load(file_access),
             cancel_handle,
         )
     }

@@ -62,7 +62,10 @@ enum RequestClientContext {
     Navigation {
         local_file_url: Option<Arc<url::Url>>,
     },
-    Document(Weak<DocumentResourceLoaderAuthority>),
+    Document {
+        authority: Weak<DocumentResourceLoaderAuthority>,
+        admitted_file_access: Option<bool>,
+    },
 }
 
 /// Thread-affine lifetime root for a standalone resource request client.
@@ -181,9 +184,44 @@ impl ResourceRequestClient {
         mut self,
         authority: &Arc<DocumentResourceLoaderAuthority>,
     ) -> Self {
-        self.context = RequestClientContext::Document(Arc::downgrade(authority));
+        self.context = RequestClientContext::Document {
+            authority: Arc::downgrade(authority),
+            admitted_file_access: None,
+        };
         self.object_url_access_key = None;
         self
+    }
+
+    /// Freeze the initiating Document's policy at registration, while keeping
+    /// detach and host file restrictions live until the request is serviced.
+    pub(super) fn for_document_load(&self, file_access: bool) -> Self {
+        let mut client = self.frozen_request_client();
+        let RequestClientContext::Document {
+            admitted_file_access,
+            ..
+        } = &mut client.context
+        else {
+            unreachable!("a Document load requires its exact authority")
+        };
+        *admitted_file_access = Some(file_access);
+        client
+    }
+
+    /// Some consumers start a registered load with the live transport. Use
+    /// the admission policy only for a lease from that same Document.
+    pub(super) fn with_registered_file_access(&self, load: &loads::ResourceLoadLease) -> Self {
+        let mut client = self.clone();
+        if let RequestClientContext::Document {
+            authority,
+            admitted_file_access,
+        } = &mut client.context
+        {
+            let registered = load.request_client();
+            let same_owner = matches!(&registered.context,
+                RequestClientContext::Document { authority: owner, .. } if Weak::ptr_eq(authority, owner));
+            *admitted_file_access = Some(same_owner && registered.has_document_file_access());
+        }
+        client
     }
 
     pub(super) fn bind_object_url_access_key(&mut self, key: crate::blob::ObjectUrlAccessKey) {
@@ -199,13 +237,13 @@ impl ResourceRequestClient {
     }
 
     pub(crate) fn is_document_bound(&self) -> bool {
-        matches!(self.context, RequestClientContext::Document(_))
+        matches!(self.context, RequestClientContext::Document { .. })
     }
 
     pub(crate) fn document_resource_loader(
         &self,
     ) -> Result<Option<super::context::DocumentResourceLoader>> {
-        let RequestClientContext::Document(authority) = &self.context else {
+        let RequestClientContext::Document { authority, .. } = &self.context else {
             return Ok(None);
         };
         let authority = authority
@@ -221,8 +259,8 @@ impl ResourceRequestClient {
         if self.local_file_policy().blocks_host_file_access() {
             return false;
         }
-        matches!(&self.context, RequestClientContext::Document(authority)
-            if authority.upgrade().is_some_and(|authority| authority.allows_local_files()))
+        matches!(&self.context, RequestClientContext::Document { authority, admitted_file_access }
+            if authority.upgrade().is_some_and(|authority| authority.allows_local_files(*admitted_file_access)))
     }
 
     pub(crate) fn with_browser_site_context(

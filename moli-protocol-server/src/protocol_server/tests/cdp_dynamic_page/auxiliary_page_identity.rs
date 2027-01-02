@@ -923,6 +923,7 @@ async fn auxiliary_initial_history_stays_provisional_until_document_navigation()
     send_cdp_command(&mut parent, 1, "Page.enable", None, json!({})).await;
     navigate_dynamic_page_and_wait_for_load(&mut parent, 2, &parent_url).await;
     for (index, operation) in [
+        "",
         "location.hash='one'",
         "history.pushState({value:1},'', 'about:blank#one')",
         "history.replaceState({value:1},'', 'about:blank#one')",
@@ -981,15 +982,25 @@ async fn auxiliary_initial_history_stays_provisional_until_document_navigation()
         assert_eq!(before["result"]["entries"][0]["userTypedURL"], "");
         assert_eq!(before["result"]["entries"][0]["transitionType"], "link");
         let destination = format!("http://{fixture_addr}/real-{index}");
-        navigate_dynamic_page_and_wait_for_load(&mut child, 10, &destination).await;
+        if operation.is_empty() {
+            evaluate_window_name_probe(
+                &mut parent,
+                10,
+                &format!("p.location.replace({}); true", json!(destination)),
+            )
+            .await;
+            wait_for_value(&mut child, "document.URL", json!(destination)).await;
+        } else {
+            navigate_dynamic_page_and_wait_for_load(&mut child, 10, &destination).await;
+        }
         assert_eq!(
             evaluate_window_name_probe(
                 &mut child,
                 11,
-                "[history.length,navigation.entries().length,navigation.currentEntry.url]"
+                "[history.length,navigation.entries().length,navigation.currentEntry.url,navigation.activation.from]"
             )
             .await,
-            json!([1, 1, destination])
+            json!([1, 1, destination, null])
         );
         let after =
             send_cdp_command(&mut child, 12, "Page.getNavigationHistory", None, json!({})).await;
@@ -1012,6 +1023,643 @@ async fn auxiliary_initial_history_stays_provisional_until_document_navigation()
         })
         .await;
     }
+    abort_test_cdp_server(server).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn child_reload_commits_to_the_entry_pushed_while_waiting_for_headers() {
+    use axum::http::StatusCode;
+    use axum::response::{Html, IntoResponse};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::sync::Notify;
+
+    for fail in [true, false] {
+        let requested = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+        let started = requested.clone();
+        let gate = release.clone();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let router = Router::new()
+            .route("/", get(|| async { Html(r#"<iframe src="/a"></iframe>"#) }))
+            .route(
+                "/a",
+                get(move || {
+                    let attempt = requests.fetch_add(1, Ordering::SeqCst);
+                    let started = started.clone();
+                    let gate = gate.clone();
+                    async move {
+                        if attempt == 1 {
+                            started.notify_one();
+                            gate.notified().await;
+                            if fail {
+                                return (
+                                    StatusCode::NOT_FOUND,
+                                    [("content-disposition", "attachment")],
+                                    "error",
+                                )
+                                    .into_response();
+                            }
+                        }
+                        let policy = if attempt == 1 {
+                            "no-referrer"
+                        } else {
+                            "strict-origin-when-cross-origin"
+                        };
+                        (
+                            [("cache-control", "no-store"), ("referrer-policy", policy)],
+                            Html(format!("<title>a{attempt}</title>")),
+                        )
+                            .into_response()
+                    }
+                }),
+            );
+        let (fixture, _fixture) = spawn_dedicated_fixture_server(router, "pending-child-reload");
+        let (addr, server) = spawn_test_protocol_server().await;
+        let (mut browser, _) = connect_async(discover_browser_websocket_url(addr).await.unwrap())
+            .await
+            .unwrap();
+        let id = create_dynamic_target(&mut browser, 1).await;
+        let mut page = connect_dynamic_page(addr, &id).await;
+        send_cdp_command(&mut page, 1, "Page.enable", None, json!({})).await;
+        navigate_dynamic_page_and_wait_for_load(&mut page, 2, &format!("http://{fixture}/")).await;
+        let before = evaluate_window_name_probe(
+            &mut page,
+            3,
+            r#"
+            frames[0].history.replaceState(1, '');
+            window.keys = [frames[0].navigation.currentEntry.key];
+            window.outgoing = frames[0].navigation.activation;
+            frames[0].location.reload();
+            history.length
+        "#,
+        )
+        .await;
+        timeout(Duration::from_secs(5), requested.notified())
+            .await
+            .unwrap();
+        let unchanged = evaluate_window_name_probe(
+            &mut page,
+            4,
+            r#"
+            frames[0].history.pushState(2, '', '/b');
+            keys.push(frames[0].navigation.currentEntry.key);
+            frames[0].navigation.activation === outgoing
+        "#,
+        )
+        .await;
+        assert_eq!(unchanged, json!(true));
+        if !fail {
+            evaluate_window_name_probe(&mut page, 5, r#"
+                frames[0].addEventListener('pagehide', () => { frames[0].history.scrollRestoration = 'manual' })
+            "#).await;
+        }
+        release.notify_one();
+        let length = before.as_u64().unwrap() + 1;
+        let view = r#"(() => {
+            const doc = document.querySelector('iframe').contentDocument;
+            if (!doc) return null;
+            const w = frames[0], nav = w.navigation;
+            return [doc.title, w.history.state, history.length, keys.indexOf(nav.currentEntry.key),
+                    keys.indexOf(nav.activation?.from?.key), nav.entries().map(e => e.sameDocument)];
+        })()"#;
+        if fail {
+            wait_for_value(
+                &mut page,
+                "document.querySelector('iframe').contentDocument === null",
+                json!(true),
+            )
+            .await;
+        } else {
+            wait_for_value(
+                &mut page,
+                view,
+                json!(["a1", null, length, 1, 1, [false, true]]),
+            )
+            .await;
+            assert_eq!(
+                evaluate_window_name_probe(
+                    &mut page,
+                    6,
+                    "frames[0].navigation.entries()[0].url === location.origin + '/a'",
+                )
+                .await,
+                json!(true)
+            );
+        }
+        evaluate_window_name_probe(&mut page, 7, "history.back()").await;
+        wait_for_value(
+            &mut page,
+            view,
+            json!(["a2", 1, length, 0, 1, [true, false]]),
+        )
+        .await;
+        evaluate_window_name_probe(&mut page, 8, "history.forward()").await;
+        wait_for_value(
+            &mut page,
+            view,
+            json!(["a3", null, length, 1, 0, [false, true]]),
+        )
+        .await;
+        abort_test_cdp_server(server).await;
+    }
+}
+
+fn history_redirect_routes() -> Router {
+    use axum::http::StatusCode;
+    use axum::response::{Html, IntoResponse, Redirect};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let first = Arc::new(AtomicBool::new(true));
+    Router::new()
+        .route("/redirect", get(|| async { Redirect::temporary("/a") }))
+        .route("/go", get(|| async { Redirect::temporary("/d") }))
+        .route(
+            "/round",
+            get(move || {
+                let redirect = first.swap(false, Ordering::Relaxed);
+                async move {
+                    if redirect {
+                        (StatusCode::FOUND, [("location", "/auth")]).into_response()
+                    } else {
+                        Html("<title>/round</title>").into_response()
+                    }
+                }
+            }),
+        )
+        .route(
+            "/auth",
+            get(|| async { (StatusCode::FOUND, [("location", "/round")]) }),
+        )
+        .fallback(get(|uri: axum::http::Uri| async move {
+            Html(format!("<title>{}</title>", uri.path()))
+        }))
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reload_preserves_same_document_traversal_unless_redirected_to_another_resource() {
+    let (fixture, _server) =
+        spawn_dedicated_fixture_server(history_redirect_routes(), "history-reload");
+    let (addr, server) = spawn_test_protocol_server().await;
+    let (mut browser, _) = connect_async(discover_browser_websocket_url(addr).await.unwrap())
+        .await
+        .unwrap();
+    // A redirect back to /a gives the two entries equal URLs and distinct documents.
+    for (destination, final_path, same) in [
+        ("/b", "/b", true),
+        ("/redirect", "/a", false),
+        ("/round", "/round", true),
+    ] {
+        let id = create_dynamic_target(&mut browser, 1).await;
+        let mut page = connect_dynamic_page(addr, &id).await;
+        send_cdp_command(&mut page, 1, "Page.enable", None, json!({})).await;
+        navigate_dynamic_page_and_wait_for_load(&mut page, 2, &format!("http://{fixture}/a")).await;
+        let keys = evaluate_window_name_probe(
+            &mut page,
+            3,
+            &format!(
+                r#"window.oldRealm = true;
+                   history.replaceState({{draft:1}}, '', '/a');
+                   history.pushState({{draft:2}}, '', '{destination}');
+                   history.scrollRestoration = 'manual';
+                   navigation.updateCurrentEntry({{state:7}});
+                   navigation.entries().slice(-2).map(e => e.key)"#
+            ),
+        )
+        .await;
+        let response = send_cdp_command(&mut page, 4, "Page.reload", None, json!({})).await;
+        assert!(response_by_id(&response, 4)["error"].is_null());
+        wait_for_value(
+            &mut page,
+            "!window.oldRealm && document.title",
+            json!(final_path),
+        )
+        .await;
+        let draft = same.then_some(2);
+        assert_eq!(
+            evaluate_window_name_probe(&mut page, 5, "window.marker = 42; [history.state?.draft, navigation.currentEntry.getState(), navigation.currentEntry.key, navigation.entries().at(-2).sameDocument, history.scrollRestoration]").await,
+            json!([draft, 7, keys[1], same, if same { "manual" } else { "auto" }])
+        );
+        let history =
+            send_cdp_command(&mut page, 6, "Page.getNavigationHistory", None, json!({})).await;
+        let history = &response_by_id(&history, 6)["result"];
+        let index = history["currentIndex"].as_u64().unwrap() as usize;
+        let back = send_cdp_command(
+            &mut page,
+            7,
+            "Page.navigateToHistoryEntry",
+            None,
+            json!({"entryId":history["entries"][index-1]["id"]}),
+        )
+        .await;
+        assert_eq!(response_by_id(&back, 7)["result"], json!({}));
+        let view = "[location.pathname, history.state?.draft, navigation.currentEntry.key, window.marker === 42]";
+        wait_for_value(&mut page, view, json!(["/a", 1, keys[0], same])).await;
+        evaluate_window_name_probe(&mut page, 8, "history.forward()").await;
+        wait_for_value(&mut page, view, json!([final_path, draft, keys[1], same])).await;
+    }
+    abort_test_cdp_server(server).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn navigation_api_traversal_keeps_its_target_when_the_cursor_moves() {
+    let (fixture, _fixture) = spawn_dedicated_fixture_server(
+        Router::new().fallback(get(|uri: axum::http::Uri| async move {
+            axum::response::Html(format!("<title>{}</title>", uri.path()))
+        })),
+        "history-step",
+    );
+    let (addr, server) = spawn_test_protocol_server().await;
+    let (mut browser, _) = connect_async(discover_browser_websocket_url(addr).await.unwrap())
+        .await
+        .unwrap();
+    let id = create_dynamic_target(&mut browser, 1).await;
+    let mut page = connect_dynamic_page(addr, &id).await;
+    send_cdp_command(&mut page, 1, "Page.enable", None, json!({})).await;
+    navigate_dynamic_page_and_wait_for_load(&mut page, 2, &format!("http://{fixture}/a")).await;
+    let target = evaluate_window_name_probe(
+        &mut page,
+        3,
+        "history.pushState(1, '', '/target'); navigation.currentEntry.key",
+    )
+    .await;
+    navigate_dynamic_page_and_wait_for_load(&mut page, 4, &format!("http://{fixture}/source"))
+        .await;
+    // The selected step is one step back at request time and two steps
+    // back after the synchronous push. Both forward entries must survive.
+    let forward = evaluate_window_name_probe(
+        &mut page,
+        5,
+        r#"navigation.traverseTo(navigation.entries().at(-2).key);
+           history.pushState(2, '', '/later');
+           navigation.entries().slice(-2).map(e => e.key)"#,
+    )
+    .await;
+    wait_for_value(
+        &mut page,
+        "[document.title, history.state, ...navigation.entries().slice(-3).map(e => e.key), navigation.currentEntry.key]",
+        json!(["/target", 1, target, forward[0], forward[1], target]),
+    )
+    .await;
+    evaluate_window_name_probe(&mut page, 6, "navigation.forward(); undefined").await;
+    wait_for_value(
+        &mut page,
+        "[document.title, navigation.currentEntry.key, navigation.canGoForward]",
+        json!(["/source", forward[0], true]),
+    )
+    .await;
+    abort_test_cdp_server(server).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn navigation_api_forward_appends_the_destination_when_its_step_is_pruned() {
+    check_pruned_forward_step("history.back()").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn navigation_api_forward_restores_a_pruned_step_skipped_on_the_way_back() {
+    // Depart from a sibling in the same Document. Forward still selects /a.
+    check_pruned_forward_step("history.pushState(3, '', '/a2'); history.go(-2)").await;
+}
+
+async fn check_pruned_forward_step(back: &str) {
+    use axum::response::Html;
+    use tokio::sync::Notify;
+
+    let requested = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let started = requested.clone();
+    let gate = release.clone();
+    let (fixture, _fixture) = spawn_dedicated_fixture_server(
+        Router::new()
+            .route(
+                "/a",
+                get(move || {
+                    let started = started.clone();
+                    let gate = gate.clone();
+                    async move {
+                        started.notify_one();
+                        gate.notified().await;
+                        Html("<title>/a</title><p>Forward destination</p>")
+                    }
+                }),
+            )
+            .route(
+                "/waiting",
+                get(move || {
+                    let requested = requested.clone();
+                    async move { requested.notified().await }
+                }),
+            )
+            .route(
+                "/pushed",
+                get(move || {
+                    release.notify_one();
+                    async {}
+                }),
+            )
+            .fallback(get(|uri: axum::http::Uri| async move {
+                Html(format!("<title>{}</title>", uri.path()))
+            })),
+        "history-pruned-step",
+    );
+    let base = format!("http://{fixture}");
+    let (addr, server) = spawn_test_protocol_server().await;
+    let (mut browser, _) = connect_async(discover_browser_websocket_url(addr).await.unwrap())
+        .await
+        .unwrap();
+    let id = create_dynamic_target(&mut browser, 1).await;
+    let mut page = connect_dynamic_page(addr, &id).await;
+    send_cdp_command(&mut page, 1, "Page.enable", None, json!({})).await;
+    navigate_dynamic_page_and_wait_for_load(&mut page, 2, &format!("{base}/b")).await;
+    navigate_dynamic_page_and_wait_for_load(&mut page, 3, &format!("{base}/before")).await;
+    // Only the forward traversal requests the gated URL.
+    let before = evaluate_window_name_probe(
+        &mut page,
+        4,
+        "history.replaceState(1, '', '/a'); navigation.updateCurrentEntry({state: 9}); [navigation.currentEntry.key, navigation.currentEntry.id]",
+    )
+    .await;
+    evaluate_window_name_probe(&mut page, 5, back).await;
+    wait_for_value(&mut page, "document.title", json!("/b")).await;
+    // Another Runtime.evaluate on this session waits for the pending
+    // traversal. Let the live page change the cursor while /a is in flight.
+    evaluate_window_name_probe(
+        &mut page,
+        6,
+        r#"fetch('/waiting').then(() => {
+               history.pushState(2, '', '/new');
+               return fetch('/pushed');
+           });
+           navigation.forward(); undefined"#,
+    )
+    .await;
+    wait_for_value(
+        &mut page,
+        "[location.pathname, document.title, document.body?.textContent, navigation.currentEntry.key, navigation.currentEntry.id, history.state, navigation.currentEntry.getState()]",
+        json!(["/a", "/a", "Forward destination", before[0], before[1], 1, 9]),
+    )
+    .await;
+    let messages =
+        send_cdp_command(&mut page, 8, "Page.getNavigationHistory", None, json!({})).await;
+    let history = &response_by_id(&messages, 8)["result"];
+    let entries = history["entries"].as_array().unwrap();
+    assert_eq!(history["currentIndex"], entries.len() - 1);
+    let tail = &entries[entries.len() - 3..];
+    for (entry, path) in tail.iter().zip(["/b", "/new", "/a"]) {
+        assert_eq!(entry["url"], format!("{base}{path}"));
+    }
+    evaluate_window_name_probe(&mut page, 9, "history.back()").await;
+    wait_for_value(
+        &mut page,
+        "[document.title, history.state]",
+        json!(["/new", 2]),
+    )
+    .await;
+    abort_test_cdp_server(server).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn redirected_traversal_replaces_the_item_and_keeps_both_history_neighbors() {
+    check_redirected_traversal("/go", "/d", false, "history.back()").await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn redirected_traversal_discards_page_state_even_when_the_url_returns_to_the_target() {
+    for back in [
+        "history.back()",
+        "navigation.back(); undefined",
+        "navigation.traverseTo(navigation.entries().at(-2).key); undefined",
+    ] {
+        check_redirected_traversal("/round", "/round", false, back).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn redirected_traversal_keeps_joint_steps_in_sync() {
+    check_redirected_traversal("/go", "/d", true, "history.back()").await;
+}
+
+async fn check_redirected_traversal(target: &str, final_path: &str, child_step: bool, back: &str) {
+    let (fixture, _server) = spawn_dedicated_fixture_server(
+        history_redirect_routes().route(
+            "/a",
+            get(|| async {
+                axum::response::Html(r#"<title>/a</title><iframe src="/i"></iframe>"#)
+            }),
+        ),
+        "history-redirect",
+    );
+    let (addr, server) = spawn_test_protocol_server().await;
+    let (mut browser, _) = connect_async(discover_browser_websocket_url(addr).await.unwrap())
+        .await
+        .unwrap();
+    let id = create_dynamic_target(&mut browser, 1).await;
+    let mut page = connect_dynamic_page(addr, &id).await;
+    send_cdp_command(&mut page, 1, "Page.enable", None, json!({})).await;
+    navigate_dynamic_page_and_wait_for_load(&mut page, 2, &format!("http://{fixture}/a")).await;
+    let identity = "[navigation.currentEntry.key, navigation.currentEntry.id]";
+    let before = evaluate_window_name_probe(
+        &mut page,
+        3,
+        &format!(
+            r#"history.replaceState(1, '');
+               history.pushState(2, '', '{target}');
+               history.scrollRestoration = 'manual';
+               navigation.updateCurrentEntry({{state: 3}});
+               {identity}"#
+        ),
+    )
+    .await;
+    if child_step {
+        evaluate_window_name_probe(&mut page, 12, "frames[0].history.pushState(9, '', '/i2')")
+            .await;
+    }
+    navigate_dynamic_page_and_wait_for_load(&mut page, 4, &format!("http://{fixture}/c")).await;
+    evaluate_window_name_probe(&mut page, 5, back).await;
+    wait_for_value(&mut page, "document.title", json!(final_path)).await;
+    let redirected = evaluate_window_name_probe(&mut page, 6, identity).await;
+    assert_ne!(redirected[0], before[0]);
+    assert_ne!(redirected[1], before[1]);
+    let state = r#"[
+        history.state, navigation.currentEntry.getState(),
+        navigation.entries().at(-3).sameDocument, navigation.canGoForward, history.scrollRestoration
+    ]"#;
+    assert_eq!(
+        evaluate_window_name_probe(&mut page, 7, state).await,
+        json!([null, null, false, true, "auto"])
+    );
+
+    let messages =
+        send_cdp_command(&mut page, 8, "Page.getNavigationHistory", None, json!({})).await;
+    let history = &response_by_id(&messages, 8)["result"];
+    let index = history["currentIndex"].as_u64().unwrap() as usize;
+    let first = index - usize::from(child_step);
+    for step in first..=index {
+        assert_eq!(
+            history["entries"][step]["url"],
+            format!("http://{fixture}{final_path}")
+        );
+    }
+    let back = send_cdp_command(
+        &mut page,
+        9,
+        "Page.navigateToHistoryEntry",
+        None,
+        json!({"entryId":history["entries"][first - 1]["id"]}),
+    )
+    .await;
+    assert_eq!(response_by_id(&back, 9)["result"], json!({}));
+    wait_for_value(
+        &mut page,
+        "[location.pathname, document.title, history.state]",
+        json!(["/a", "/a", 1]),
+    )
+    .await;
+    evaluate_window_name_probe(&mut page, 10, "history.forward()").await;
+    wait_for_value(&mut page, "document.title", json!(final_path)).await;
+    assert_eq!(
+        evaluate_window_name_probe(&mut page, 11, identity).await,
+        redirected
+    );
+    abort_test_cdp_server(server).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn navigating_to_a_forward_url_pushes_a_fresh_entry() {
+    let (fixture_addr, _fixture) = spawn_dedicated_fixture_server(
+        Router::new().fallback(get(|uri: axum::http::Uri| async move {
+            axum::response::Html(format!("<title>{}</title>", uri.path()))
+        })),
+        "browser-history-operation",
+    );
+    let a = format!("http://{fixture_addr}/a");
+    let b = format!("http://{fixture_addr}/b");
+    let (addr, server) = spawn_test_protocol_server().await;
+    let (mut browser, _) = connect_async(discover_browser_websocket_url(addr).await.unwrap())
+        .await
+        .unwrap();
+    let opener_id = create_dynamic_target(&mut browser, 1).await;
+    let mut opener = connect_dynamic_page(addr, &opener_id).await;
+    send_cdp_command(&mut opener, 1, "Page.enable", None, json!({})).await;
+    navigate_dynamic_page_and_wait_for_load(&mut opener, 2, &a).await;
+    let (_, mut child) = open_auxiliary_with_url(addr, &mut opener, &a, "").await;
+    wait_for_value(&mut child, "document.title", json!("/a")).await;
+    for page in [&mut child, &mut opener] {
+        assert_eq!(
+            evaluate_window_name_probe(page, 2, "navigation.activation.from === null").await,
+            true
+        );
+        navigate_dynamic_page_and_wait_for_load(page, 3, &b).await;
+        let old_key = evaluate_window_name_probe(
+            page,
+            4,
+            "history.replaceState({draft:7}, ''); navigation.currentEntry.key",
+        )
+        .await;
+        let messages =
+            send_cdp_command(page, 5, "Page.getNavigationHistory", None, json!({})).await;
+        let result = &response_by_id(&messages, 5)["result"];
+        let index = result["currentIndex"].as_u64().unwrap() as usize;
+        let entries = &result["entries"];
+        let snapshot =
+            "[history.state, navigation.currentEntry.key, navigation.activation.navigationType]";
+        for (target, title) in [(index - 1, "/a"), (index, "/b"), (index - 1, "/a")] {
+            let messages = send_cdp_command(
+                page,
+                6,
+                "Page.navigateToHistoryEntry",
+                None,
+                json!({"entryId": entries[target]["id"]}),
+            )
+            .await;
+            assert_eq!(response_by_id(&messages, 6)["result"], json!({}));
+            wait_for_value(page, "document.title", json!(title)).await;
+            if target == index {
+                assert_eq!(
+                    evaluate_window_name_probe(page, 7, snapshot).await,
+                    json!([{"draft":7}, old_key, "traverse"]),
+                );
+            }
+        }
+
+        // The URL, destination index and resulting length are identical to forward().
+        navigate_dynamic_page_and_wait_for_load(page, 8, &b).await;
+        let fresh = evaluate_window_name_probe(page, 9, snapshot).await;
+        assert_eq!(fresh[0], json!(null));
+        assert_ne!(fresh[1], old_key);
+        assert_eq!(fresh[2], "push");
+    }
+    abort_test_cdp_server(server).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auxiliary_navigation_entries_follow_the_browser_history_cursor() {
+    let (fixture_addr, _fixture) = spawn_dedicated_fixture_server(
+        Router::new().fallback(get(|uri: axum::http::Uri| async move {
+            axum::response::Html(format!("<title>{}</title>", uri.path()))
+        })),
+        "auxiliary-navigation-history",
+    );
+    let base = format!("http://{fixture_addr}");
+    let (addr, server) = spawn_test_protocol_server().await;
+    let (mut browser, _) = connect_async(discover_browser_websocket_url(addr).await.unwrap())
+        .await
+        .unwrap();
+    let opener_id = create_dynamic_target(&mut browser, 1).await;
+    let mut opener = connect_dynamic_page(addr, &opener_id).await;
+    send_cdp_command(&mut opener, 1, "Page.enable", None, json!({})).await;
+    navigate_dynamic_page_and_wait_for_load(&mut opener, 2, &format!("{base}/parent")).await;
+    let (_, mut child) = open_auxiliary_with_url(addr, &mut opener, &format!("{base}/a"), "").await;
+    wait_for_value(&mut child, "document.title", json!("/a")).await;
+    let snapshot = r#"[
+        p.history.length, p.navigation.currentEntry.index,
+        p.navigation.canGoBack, p.navigation.canGoForward,
+        p.navigation.entries().map(entry => new URL(entry.url).pathname)
+    ]"#;
+    for (action, path, expected) in [
+        (
+            "open('/b', 'actual-page') === p",
+            "/b",
+            json!([2, 1, true, false, ["/a", "/b"]]),
+        ),
+        (
+            "p.location.assign('/c'); true",
+            "/c",
+            json!([3, 2, true, false, ["/a", "/b", "/c"]]),
+        ),
+        (
+            "p.history.go(-2); true",
+            "/a",
+            json!([3, 0, false, true, ["/a", "/b", "/c"]]),
+        ),
+        (
+            "open('/d', 'actual-page') === p",
+            "/d",
+            json!([2, 1, true, false, ["/a", "/d"]]),
+        ),
+    ] {
+        assert_eq!(
+            evaluate_window_name_probe(&mut opener, 3, action).await,
+            true
+        );
+        wait_for_value(&mut child, "document.title", json!(path)).await;
+        assert_eq!(
+            evaluate_window_name_probe(&mut opener, 4, snapshot).await,
+            expected,
+            "{action}"
+        );
+    }
+    let foreign = format!("http://localhost:{}/foreign", fixture_addr.port());
+    navigate_dynamic_page_and_wait_for_load(&mut child, 5, &foreign).await;
+    assert_eq!(
+        evaluate_window_name_probe(
+            &mut child,
+            6,
+            "navigation.entries().map(entry => entry.url)"
+        )
+        .await,
+        json!([foreign])
+    );
     abort_test_cdp_server(server).await;
 }
 
@@ -1128,6 +1776,53 @@ async fn explicit_browser_and_noopener_blank_documents_keep_their_committed_hist
         evaluate_window_name_probe(&mut parent, 4, "history.length").await,
         2
     );
+    for read_before_navigation in [false, true] {
+        let mut child = open_noopener_blank(addr, &mut parent).await;
+        assert_noopener_blank_history(fixture_addr, &mut child, read_before_navigation).await;
+    }
+    let mut child = open_noopener_blank(addr, &mut parent).await;
+    let blank = evaluate_window_name_probe(
+        &mut child,
+        2,
+        "history.pushState(1, '', 'about:blank#one'); navigation.entries().map(e => [e.url, e.key])",
+    )
+    .await;
+    assert_eq!(blank[0][0], "about:blank");
+    assert_eq!(blank[1][0], "about:blank#one");
+    navigate_dynamic_page_and_wait_for_load(&mut child, 3, &format!("http://{fixture_addr}/child"))
+        .await;
+    evaluate_window_name_probe(
+        &mut child,
+        4,
+        "navigation.traverseTo(navigation.entries()[0].key); undefined",
+    )
+    .await;
+    wait_for_value(
+        &mut child,
+        "[location.href, navigation.currentEntry.key]",
+        json!(["about:blank", blank[0][1]]),
+    )
+    .await;
+
+    let mut child = open_noopener_blank(addr, &mut parent).await;
+    let foreign = format!("http://localhost:{}/foreign", fixture_addr.port());
+    navigate_dynamic_page_and_wait_for_load(&mut child, 7, &foreign).await;
+    assert_eq!(
+        evaluate_window_name_probe(
+            &mut child,
+            8,
+            "[navigation.activation.from, navigation.entries().map(entry=>entry.url)]"
+        )
+        .await,
+        json!([null, [foreign]])
+    );
+    abort_test_cdp_server(server).await;
+}
+
+async fn open_noopener_blank(
+    addr: std::net::SocketAddr,
+    parent: &mut TestCdpSocket,
+) -> TestCdpSocket {
     let before = fetch_server_json(addr, "/json/list")
         .await
         .as_array()
@@ -1135,7 +1830,7 @@ async fn explicit_browser_and_noopener_blank_documents_keep_their_committed_hist
         .clone();
     assert_eq!(
         evaluate_window_name_probe(
-            &mut parent,
+            parent,
             5,
             "window.open('about:blank','independent','noopener')===null"
         )
@@ -1154,28 +1849,36 @@ async fn explicit_browser_and_noopener_blank_documents_keep_their_committed_hist
         .unwrap();
     let mut child = connect_dynamic_page(addr, child_id).await;
     send_cdp_command(&mut child, 1, "Page.enable", None, json!({})).await;
-    assert_eq!(
-        evaluate_window_name_probe(&mut child, 2, "history.length").await,
-        1
-    );
-    assert_eq!(
-        evaluate_window_name_probe(&mut child, 20, "navigation.entries().map(entry=>entry.url)")
-            .await,
-        json!(["about:blank"])
-    );
-    let history =
-        send_cdp_command(&mut child, 3, "Page.getNavigationHistory", None, json!({})).await;
+    child
+}
+
+async fn assert_noopener_blank_history(
+    fixture_addr: std::net::SocketAddr,
+    child: &mut TestCdpSocket,
+    read_before_navigation: bool,
+) {
+    if read_before_navigation {
+        assert_eq!(
+            evaluate_window_name_probe(child, 2, "history.length").await,
+            1
+        );
+        assert_eq!(
+            evaluate_window_name_probe(child, 20, "navigation.entries().map(entry=>entry.url)")
+                .await,
+            json!(["about:blank"])
+        );
+    }
+    let history = send_cdp_command(child, 3, "Page.getNavigationHistory", None, json!({})).await;
     let entry = &response_by_id(&history, 3)["result"]["entries"][0];
     assert_eq!(entry["userTypedURL"], "about:blank");
     assert_eq!(entry["transitionType"], "link");
     let destination = format!("http://{fixture_addr}/child");
-    navigate_dynamic_page_and_wait_for_load(&mut child, 4, &destination).await;
+    navigate_dynamic_page_and_wait_for_load(child, 4, &destination).await;
     assert_eq!(
-        evaluate_window_name_probe(&mut child, 5, "history.length").await,
+        evaluate_window_name_probe(child, 5, "history.length").await,
         2
     );
-    let history =
-        send_cdp_command(&mut child, 6, "Page.getNavigationHistory", None, json!({})).await;
+    let history = send_cdp_command(child, 6, "Page.getNavigationHistory", None, json!({})).await;
     let entries = response_by_id(&history, 6)["result"]["entries"]
         .as_array()
         .unwrap();
@@ -1187,18 +1890,41 @@ async fn explicit_browser_and_noopener_blank_documents_keep_their_committed_hist
         vec!["about:blank", destination.as_str()]
     );
     assert_eq!(
-        evaluate_window_name_probe(&mut child, 21, "navigation.entries().map(entry=>entry.url)")
-            .await,
-        json!(["about:blank", destination])
+        evaluate_window_name_probe(
+            child,
+            21,
+            "[navigation.activation.from?.url, navigation.entries().map(entry=>entry.url)]"
+        )
+        .await,
+        json!(["about:blank", ["about:blank", destination]])
+    );
+    // The committed blank has no same-document mutation to publish its step.
+    // It must remain selectable by the Navigation API in both bootstrap modes.
+    let entries = evaluate_window_name_probe(
+        child,
+        22,
+        "navigation.updateCurrentEntry({state: 7}); navigation.entries().map(e => [e.url, e.key, e.id])",
+    )
+    .await;
+    let current = "[location.href, navigation.currentEntry?.key, navigation.currentEntry?.id]";
+    evaluate_window_name_probe(child, 23, "navigation.back(); undefined").await;
+    wait_for_value(child, current, entries[0].clone()).await;
+    evaluate_window_name_probe(child, 24, "navigation.forward(); undefined").await;
+    wait_for_value(child, current, entries[1].clone()).await;
+    assert_eq!(
+        evaluate_window_name_probe(child, 25, "navigation.currentEntry.getState()").await,
+        7
     );
     let cross_origin_destination = format!("http://localhost:{}/foreign", fixture_addr.port());
-    navigate_dynamic_page_and_wait_for_load(&mut child, 22, &cross_origin_destination).await;
+    navigate_dynamic_page_and_wait_for_load(child, 26, &cross_origin_destination).await;
     assert_eq!(
-        evaluate_window_name_probe(&mut child, 23, "navigation.entries().map(entry=>entry.url)")
-            .await,
+        evaluate_window_name_probe(child, 27, "navigation.entries().map(entry=>entry.url)").await,
         json!([cross_origin_destination])
     );
-    abort_test_cdp_server(server).await;
+    assert_eq!(
+        evaluate_window_name_probe(child, 28, "navigation.activation.from === null").await,
+        true,
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

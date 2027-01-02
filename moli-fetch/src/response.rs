@@ -2,6 +2,7 @@ use std::{num::NonZeroU64, sync::Arc, time::Instant};
 
 use anyhow::{Result, anyhow};
 use moli_cookie_jar::{StoredCookieQueryReport, StoredCookieSetReport};
+use moli_web_mime::MimeType;
 use url::Url;
 
 use crate::{StreamingHtmlResponse, StreamingRawResponse};
@@ -51,20 +52,91 @@ impl NegotiatedHttpVersion {
     }
 }
 
+/// A continued response can have different exposed headers. A missing MIME
+/// in the loader's selection must not fall back to those edited headers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum DocumentMimeSelection {
+    #[default]
+    FromHeaders,
+    Selected(Option<Arc<MimeType>>),
+}
+
+impl DocumentMimeSelection {
+    pub fn resolve(&self, headers: &[(String, Vec<u8>)]) -> Option<Arc<MimeType>> {
+        match self {
+            Self::FromHeaders => moli_web_mime::extract_response_mime_type(headers).map(Arc::new),
+            Self::Selected(mime) => mime.clone(),
+        }
+    }
+
+    pub fn select(&mut self, headers: &[(String, Vec<u8>)]) -> Option<Arc<MimeType>> {
+        let mime = self.resolve(headers);
+        if matches!(self, Self::FromHeaders) {
+            *self = Self::Selected(mime.clone());
+        }
+        mime
+    }
+
+    fn retained_bytes(&self) -> usize {
+        let Self::Selected(Some(mime)) = self else {
+            return 0;
+        };
+        std::mem::size_of_val(mime.as_ref())
+            + mime.type_().len()
+            + mime.subtype().len()
+            + mime
+                .parameters()
+                .iter()
+                .map(|(name, value)| name.len() + value.len())
+                .sum::<usize>()
+    }
+}
+
+/// The response seen by the document. Header consumers (CSP, referrer,
+/// language, etc.) use the exposed fields. Decoding uses the selected MIME.
+#[derive(Clone, Debug, Default)]
+pub struct DocumentHeaders {
+    pub fields: Vec<(String, Vec<u8>)>,
+    pub mime: Option<Arc<MimeType>>,
+}
+
+impl DocumentHeaders {
+    pub fn new(fields: Vec<(String, Vec<u8>)>, selection: &DocumentMimeSelection) -> Self {
+        let mime = selection.resolve(&fields);
+        Self { fields, mime }
+    }
+}
+
+impl From<Vec<(String, Vec<u8>)>> for DocumentHeaders {
+    fn from(fields: Vec<(String, Vec<u8>)>) -> Self {
+        Self::new(fields, &DocumentMimeSelection::FromHeaders)
+    }
+}
+
 /// Transport facts for one response, including when it becomes a redirect.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct NetworkResponseMetadata {
     pub negotiated_http_version: Option<NegotiatedHttpVersion>,
     pub connection: Option<Arc<NetworkConnectionInfo>>,
+    pub document_mime: DocumentMimeSelection,
 }
 
 impl NetworkResponseMetadata {
+    pub fn preserve_document_mime(&mut self, original: &[(String, Vec<u8>)]) {
+        self.document_mime.select(original);
+    }
+
+    pub fn document_mime(&self, headers: &[(String, Vec<u8>)]) -> Option<Arc<MimeType>> {
+        self.document_mime.resolve(headers)
+    }
+
     /// Charge each queued response for the shared connection it keeps alive.
     pub fn retained_bytes(&self) -> usize {
+        let mime_bytes = self.document_mime.retained_bytes();
         let Some(connection) = self.connection.as_deref() else {
-            return 0;
+            return mime_bytes;
         };
-        let bytes = std::mem::size_of_val(connection);
+        let bytes = std::mem::size_of_val(connection) + mime_bytes;
         #[cfg(feature = "tls-observation")]
         if let Some(tls) = connection.tls.as_deref() {
             return bytes + tls.retained_bytes();
@@ -77,7 +149,7 @@ impl From<NegotiatedHttpVersion> for NetworkResponseMetadata {
     fn from(version: NegotiatedHttpVersion) -> Self {
         Self {
             negotiated_http_version: Some(version),
-            connection: None,
+            ..Default::default()
         }
     }
 }
@@ -127,6 +199,15 @@ pub struct ResponseHead {
 }
 
 impl ResponseHead {
+    /// Interception can supply the earlier hops separately from the last response.
+    pub fn was_redirected(&self) -> bool {
+        self.redirected || !self.redirect_chain.is_empty()
+    }
+
+    pub fn select_document_mime(&mut self) -> Option<Arc<MimeType>> {
+        self.network_metadata.document_mime.select(&self.headers)
+    }
+
     /// Records one response-driven redirect. The caller supplies its source
     /// and whether this hop has observable network metadata; request/response
     /// ExtraInfo and the dispatched destination request are attached later by
