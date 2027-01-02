@@ -215,7 +215,6 @@ pub(in crate::native_bridge::document) fn build_detached_native_node_list<'s>(
     handles: &[DomHandle],
 ) -> Option<v8::Local<'s, v8::Object>> {
     let wrapper = detached_node_list(scope, |object_template| {
-        assert!(object_template.set_internal_field_count(4));
         object_template.set_indexed_property_handler(
             v8::IndexedPropertyHandlerConfiguration::new()
                 .getter(detached_native_node_list_indexed_getter)

@@ -2,14 +2,16 @@ use super::*;
 use crate::native_bridge::element::element_attribute_for_object;
 use crate::util::throw_type_error;
 use crate::web_api_interfaces;
-use moli_webapi_declare::WebApiFunctionTemplate;
+use moli_webapi_declare::{WebApiFunctionTemplate, WebApiPayload};
 
-// Only live collections set this field. Snapshots leave it undefined.
-pub(super) const LIVE_COLLECTION_ID_INTERNAL_FIELD: usize = 1;
-const STATIC_COLLECTION_LENGTH_INTERNAL_FIELD: usize = 3;
-// Only the indexed static template has this field. Its immutable length
-// distinguishes no payload, one node index, and a registered slice ID.
-pub(super) const STATIC_NODE_LIST_PAYLOAD_FIELD: usize = 4;
+// The first datum is a live descriptor, an indexed snapshot's handle
+// or slice ID, or undefined for an eager snapshot. Only snapshots carry a
+// length. Before consuming the ID, check the matching host and layout.
+pub(super) const LIVE_FIELDS: WebApiPayload = WebApiPayload::new(2);
+pub(super) const SNAPSHOT_FIELDS: WebApiPayload = WebApiPayload::new(3);
+pub(super) const DATA: usize = 0;
+pub(super) const HOST: usize = 1;
+const LENGTH: usize = 2;
 const STATIC_HANDLE_NODE_LIST_EAGER_LIMIT: usize = 1_000;
 
 #[derive(WebApiFunctionTemplate)]
@@ -273,12 +275,10 @@ fn build_static_collection<'s>(
     let wrapper = collection_interface(kind)
         .new_instance(scope)
         .expect("failed to instantiate static collection wrapper");
+    let offset = SNAPSHOT_FIELDS.offset(wrapper).expect("collection fields");
     let runtime_external = v8::External::new(scope, runtime_ptr as *mut c_void);
     assert!(
-        wrapper.set_internal_field(
-            crate::native_bridge::WRAPPER_HOST_FIELD,
-            runtime_external.into()
-        ),
+        wrapper.set_internal_field(offset + HOST, runtime_external.into()),
         "static collection wrapper must expose its runtime field"
     );
 
@@ -326,14 +326,12 @@ pub(crate) fn build_static_handle_node_list_wrapper<'s>(
             id
         }
     };
+    let offset = SNAPSHOT_FIELDS.offset(wrapper).expect("collection fields");
     let runtime_external = v8::External::new(scope, runtime_ptr as *mut c_void);
-    assert!(wrapper.set_internal_field(
-        crate::native_bridge::WRAPPER_HOST_FIELD,
-        runtime_external.into()
-    ));
+    assert!(wrapper.set_internal_field(offset + HOST, runtime_external.into()));
     set_snapshot_length(scope, wrapper, length);
     assert!(wrapper.set_internal_field(
-        STATIC_NODE_LIST_PAYLOAD_FIELD,
+        offset + DATA,
         v8::Integer::new_from_unsigned(scope, payload).into(),
     ));
     wrapper
@@ -395,17 +393,15 @@ fn instantiate_live_collection_wrapper<'s>(
     collection_kind: CollectionKind,
 ) -> v8::Local<'s, v8::Object> {
     let wrapper = templates::live(scope, collection_kind);
+    let offset = LIVE_FIELDS.offset(wrapper).expect("collection fields");
     let runtime_external = v8::External::new(scope, runtime_ptr as *mut c_void);
     assert!(
-        wrapper.set_internal_field(
-            crate::native_bridge::WRAPPER_HOST_FIELD,
-            runtime_external.into()
-        ),
+        wrapper.set_internal_field(offset + HOST, runtime_external.into()),
         "live collection wrapper must expose its runtime field"
     );
     assert!(
         wrapper.set_internal_field(
-            LIVE_COLLECTION_ID_INTERNAL_FIELD,
+            offset + DATA,
             v8::Integer::new_from_unsigned(scope, collection_id).into(),
         ),
         "live collection wrapper must expose its descriptor id field"
@@ -448,22 +444,22 @@ pub(crate) fn install_collection_template_bindings<'s>(
     template: v8::Local<'s, v8::FunctionTemplate>,
     interface_name: &str,
 ) {
+    let Some(kind) = collection_kind_from_interface(interface_name) else {
+        return;
+    };
+    let layout = match kind {
+        CollectionKind::NodeList | CollectionKind::HtmlCollection => SNAPSHOT_FIELDS,
+        _ => LIVE_FIELDS,
+    };
+    layout
+        .install(scope, collection_interface(kind), template)
+        .expect("collection fields");
     let prototype = template.prototype_template(scope);
     match interface_name {
         "NodeList" => {
-            assert!(
-                template
-                    .instance_template(scope)
-                    .set_internal_field_count(4)
-            );
             NodeListPrototypeMembersDeclaration::initialize_prototype_template(scope, prototype)
         }
         "HTMLCollection" => {
-            assert!(
-                template
-                    .instance_template(scope)
-                    .set_internal_field_count(4)
-            );
             HtmlCollectionPrototypeMembersDeclaration::initialize_prototype_template(
                 scope, prototype,
             )
@@ -519,16 +515,15 @@ fn native_collection_length<'s>(
     Some(v8::Number::new(scope, length as f64).into())
 }
 
-// All snapshots, including collections from parsed documents, use the
-// same slot. Only live wrappers have a shorter layout and no cached length.
 pub(in crate::native_bridge) fn set_snapshot_length<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     wrapper: v8::Local<'s, v8::Object>,
     length: usize,
 ) {
+    let offset = SNAPSHOT_FIELDS.offset(wrapper).expect("collection length");
     assert!(
         wrapper.set_internal_field(
-            STATIC_COLLECTION_LENGTH_INTERNAL_FIELD,
+            offset + LENGTH,
             v8::Number::new(scope, length as f64).into(),
         ),
         "static collection wrapper must expose its length field"
@@ -539,10 +534,11 @@ pub(super) fn static_collection_length_from_internal_field<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Value>> {
-    // The branded static wrapper factories store an immutable V8 Number here.
-    // Reuse it instead of converting through Rust on every property read.
-    // get_internal_field checks the field count; live wrappers have no slot.
-    object
-        .get_internal_field(scope, STATIC_COLLECTION_LENGTH_INTERNAL_FIELD)
-        .and_then(|value| v8::Local::<v8::Value>::try_from(value).ok())
+    // A guarded live list and a native snapshot both have three fields.
+    // The former has an External in the final position, never a length.
+    let offset = SNAPSHOT_FIELDS.offset(object)?;
+    let value = object.get_internal_field(scope, offset + LENGTH)?;
+    v8::Local::<v8::Number>::try_from(value)
+        .ok()
+        .map(Into::into)
 }

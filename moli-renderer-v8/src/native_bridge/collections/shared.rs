@@ -1,4 +1,5 @@
 use super::*;
+use crate::native_bridge::bridge::host_at;
 use crate::native_bridge::named_access::{
     LegacyNamedAccessKind, document_all_named_item_handles, html_element_name_attribute_is_exposed,
 };
@@ -35,8 +36,15 @@ pub(in crate::native_bridge::collections) fn live_collection_descriptor_from_obj
     scope: &mut v8::PinScope<'_, '_>,
     object: v8::Local<'_, v8::Object>,
 ) -> std::result::Result<(*mut PageScriptHost, Rc<LiveCollectionDescriptor>), String> {
-    let runtime_ptr = wrapper_runtime_ptr(scope, object)?;
-    let collection_id = object_collection_id(scope, object)?;
+    let offset = builders::LIVE_FIELDS
+        .offset(object)
+        .ok_or_else(|| "not a live collection".to_owned())?;
+    let runtime_ptr = host_at(scope, object, offset + builders::HOST)?;
+    let collection_id = object
+        .get_internal_field(scope, offset + builders::DATA)
+        .and_then(|field| v8::Local::<v8::Uint32>::try_from(field).ok())
+        .ok_or_else(|| "missing live collection ID".to_owned())?
+        .value();
     let descriptor = unsafe { &mut *runtime_ptr }
         .native_bridge_mut()
         .live_collection_descriptor(collection_id)
@@ -63,9 +71,10 @@ pub(super) fn read_static_node_list<'s, R>(
     inline: impl FnOnce(&[DomHandle]) -> R,
     read: impl FnOnce(&std::sync::Arc<[DomHandle]>) -> R,
 ) -> Option<(*mut PageScriptHost, R)> {
-    let payload = object.get_internal_field(scope, builders::STATIC_NODE_LIST_PAYLOAD_FIELD)?;
+    let offset = builders::SNAPSHOT_FIELDS.offset(object)?;
+    let payload = object.get_internal_field(scope, offset + builders::DATA)?;
     let id = v8::Local::<v8::Uint32>::try_from(payload).ok()?.value();
-    let runtime = wrapper_runtime_ptr(scope, object).ok()?;
+    let runtime = host_at(scope, object, offset + builders::HOST).ok()?;
     let result = match static_node_list_length(scope, object) {
         0 => inline(&[]),
         1 => inline(&[DomHandle::new(id as usize)]),
@@ -86,18 +95,6 @@ pub(super) fn static_node_list_item<'s>(
 ) -> Option<(*mut PageScriptHost, Option<DomHandle>)> {
     let item = |nodes: &[DomHandle]| nodes.get(index).copied();
     read_static_node_list(scope, object, item, |nodes| item(nodes))
-}
-
-pub(in crate::native_bridge::collections) fn object_collection_id(
-    scope: &mut v8::PinScope<'_, '_>,
-    object: v8::Local<'_, v8::Object>,
-) -> std::result::Result<u32, String> {
-    let value = object
-        .get_internal_field(scope, builders::LIVE_COLLECTION_ID_INTERNAL_FIELD)
-        .ok_or_else(|| "live collection missing descriptor field".to_owned())?;
-    v8::Local::<v8::Uint32>::try_from(value)
-        .map(|id| id.value())
-        .map_err(|_| "live collection descriptor field had invalid type".to_owned())
 }
 
 pub(super) fn live_collection_has_named_properties(descriptor: &LiveCollectionDescriptor) -> bool {

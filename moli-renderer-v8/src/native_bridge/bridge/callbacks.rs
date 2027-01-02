@@ -119,13 +119,6 @@ pub(crate) fn runtime_ptr_from_object(
     host_at(scope, object, 0)
 }
 
-pub(crate) fn wrapper_runtime_ptr(
-    scope: &mut v8::PinScope<'_, '_>,
-    object: v8::Local<'_, v8::Object>,
-) -> std::result::Result<*mut PageScriptHost, String> {
-    host_at(scope, object, crate::native_bridge::WRAPPER_HOST_FIELD)
-}
-
 pub(in crate::native_bridge) fn host_at(
     scope: &mut v8::PinScope<'_, '_>,
     object: v8::Local<'_, v8::Object>,

@@ -1,10 +1,9 @@
 use super::*;
 use crate::context_bootstrap::IntrinsicInterface;
-use moli_webapi_declare::{WebApiInterfaceDescriptor, WebApiObjectTemplate};
+use moli_webapi_declare::{WebApiInterfaceDescriptor, WebApiObjectTemplate, WebApiPayload};
 use std::{cell::OnceCell, rc::Rc};
 
 pub(super) fn install_live(template: v8::Local<'_, v8::ObjectTemplate>) {
-    assert!(template.set_internal_field_count(3));
     template.set_indexed_property_handler(
         v8::IndexedPropertyHandlerConfiguration::new()
             .getter(live_collection_indexed_getter)
@@ -45,6 +44,7 @@ struct CollectionTemplates {
 fn variant<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     interface: WebApiInterfaceDescriptor,
+    layout: WebApiPayload,
     slot: fn(&CollectionTemplates) -> &OnceCell<WebApiObjectTemplate>,
     configure: impl FnOnce(v8::Local<'_, v8::ObjectTemplate>),
 ) -> v8::Local<'s, v8::Object> {
@@ -60,10 +60,9 @@ fn variant<'s>(
         v8::scope!(let scope, scope);
         let (parent, _) = IntrinsicInterface::constructor_template(scope, interface.name())
             .expect("collection interface template must be available");
-        let child =
-            v8::FunctionTemplate::new(scope, moli_webapi_declare::illegal_constructor_callback);
-        child.inherit(parent);
-        let instance = child.instance_template(scope);
+        let instance = layout
+            .private_template(scope, interface, parent)
+            .expect("collection variant");
         configure(instance);
         WebApiObjectTemplate::new(v8::Global::new(scope, instance), interface)
     });
@@ -81,10 +80,20 @@ pub(super) fn live<'s>(
 ) -> v8::Local<'s, v8::Object> {
     let interface = collection_interface(kind);
     match kind {
-        CollectionKind::NodeList => variant(scope, interface, |t| &t.live_nodes, install_live),
-        CollectionKind::HtmlCollection => {
-            variant(scope, interface, |t| &t.live_elements, install_live)
-        }
+        CollectionKind::NodeList => variant(
+            scope,
+            interface,
+            builders::LIVE_FIELDS,
+            |t| &t.live_nodes,
+            install_live,
+        ),
+        CollectionKind::HtmlCollection => variant(
+            scope,
+            interface,
+            builders::LIVE_FIELDS,
+            |t| &t.live_elements,
+            install_live,
+        ),
         _ => interface
             .new_instance(scope)
             .expect("failed to allocate live collection"),
@@ -95,9 +104,9 @@ pub(super) fn handle_node_list<'s>(scope: &mut v8::PinScope<'s, '_>) -> v8::Loca
     variant(
         scope,
         web_api_interfaces::NodeList::DESCRIPTOR,
+        builders::SNAPSHOT_FIELDS,
         |t| &t.handle_nodes,
         |template| {
-            assert!(template.set_internal_field_count(5));
             template.set_indexed_property_handler(
                 v8::IndexedPropertyHandlerConfiguration::new()
                     .getter(static_handle_collection_indexed_getter)
@@ -119,6 +128,7 @@ pub(in crate::native_bridge) fn detached_node_list<'s>(
     variant(
         scope,
         web_api_interfaces::NodeList::DESCRIPTOR,
+        builders::SNAPSHOT_FIELDS,
         |t| &t.detached_nodes,
         configure,
     )

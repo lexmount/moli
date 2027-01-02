@@ -988,18 +988,73 @@ impl WebApiPayload {
         }
         registry.factories.ids.retain(|&factory| factory != id);
         registry.factories.last_leaf.set(None);
+        self.record(&mut registry, id);
+        Ok(())
+    }
+
+    fn record(self, registry: &mut TypeRegistry, id: usize) {
         if let Some((_, set)) = registry
             .payloads
             .iter_mut()
             .find(|(width, _)| *width == self.0)
         {
-            set.insert(id);
+            if !set.ids.contains(&id) {
+                set.insert(id);
+            }
         } else {
             let mut set = NativeTemplates::default();
             set.insert(id);
             registry.payloads.push((self.0, set));
         }
-        Ok(())
+    }
+
+    /// Allocate a private child of a registered template for an alternate
+    /// layout or interceptor set. Only the public owner supplies the brand.
+    /// A private child cannot be used to claim a different interface.
+    pub fn private_template<'s>(
+        self,
+        scope: &mut v8::PinScope<'s, '_>,
+        interface: WebApiInterfaceDescriptor,
+        parent: v8::Local<'s, v8::FunctionTemplate>,
+    ) -> Result<v8::Local<'s, v8::ObjectTemplate>, BindError> {
+        let child = v8::FunctionTemplate::new(scope, crate::illegal_constructor_callback);
+        child.inherit(parent);
+        let template = child.instance_template(scope);
+        let registry = registry(scope);
+        let mut registry = registry.borrow_mut();
+        let invalid = || BindError::new(format!("unknown payload owner for {}", interface.name()));
+        let id = registry
+            .types
+            .lookup(interface.name())
+            .ok_or_else(invalid)?;
+        let owner = registry.constructors.get(id).ok_or_else(invalid)?;
+        let ordinal = owner
+            .exact
+            .iter()
+            .position(|t| *t == parent)
+            .ok_or_else(invalid)?;
+        if owner.identity == Identity::Handle {
+            return Err(invalid());
+        }
+        if owner.identity == Identity::Template && ordinal == 0 {
+            if registry
+                .types
+                .catalog
+                .and_then(|catalog| interface.index_in(catalog))
+                != Some(id)
+                || !registry
+                    .payloads
+                    .iter()
+                    .any(|(_, set)| set.ids.contains(&id))
+            {
+                return Err(invalid());
+            }
+            assert!(template.set_internal_field_count(self.0));
+            self.record(&mut registry, id);
+        } else {
+            assert!(template.set_internal_field_count(self.0 + 1));
+        }
+        Ok(template)
     }
 
     /// Start of the payload for an already authenticated receiver. A generic

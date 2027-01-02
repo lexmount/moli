@@ -1429,3 +1429,57 @@ fn numeric_payloads_never_alias_an_interface_id_or_accept_rebranding() {
         }
     }
 }
+
+#[test]
+fn private_payloads_keep_the_public_identity_and_their_own_layout() {
+    ensure_v8();
+    for guarded in [false, true] {
+        let mut isolate = v8::Isolate::new(Default::default());
+        v8::scope!(let scope, &mut isolate);
+        interfaces::CATALOG.install(scope, []).unwrap();
+        let sample = interfaces::Sample::DESCRIPTOR;
+        let other = interfaces::Sibling::DESCRIPTOR;
+        let parent = sample.illegal_constructor_template(scope);
+        let sibling = other.illegal_constructor_template(scope);
+        if guarded {
+            register_web_api_constructor(scope, sample, parent).unwrap();
+        } else {
+            crate::register_web_api_constructor(
+                scope,
+                sample,
+                crate::WebApiConstructor::Canonical(parent),
+            )
+            .unwrap();
+        }
+        crate::register_web_api_constructor(
+            scope,
+            other,
+            crate::WebApiConstructor::Canonical(sibling),
+        )
+        .unwrap();
+        let public = crate::WebApiPayload::new(3);
+        let live = crate::WebApiPayload::new(2);
+        public.install(scope, sample, parent).unwrap();
+        let context = v8::Context::new(scope, Default::default());
+        let scope = &mut v8::ContextScope::new(scope, context);
+        assert!(live.private_template(scope, sample, sibling).is_err());
+        assert!(live.private_template(scope, other, parent).is_err());
+        for layout in [live, public, live] {
+            let template = layout.private_template(scope, sample, parent).unwrap();
+            let factory =
+                crate::WebApiObjectTemplate::new(v8::Global::new(scope, template), sample);
+            let object = factory.new_instance(scope).unwrap();
+            assert_eq!(layout.offset(object), Some(usize::from(guarded)));
+            let id = other.static_identity().unwrap().1 as u32;
+            let value = v8::Integer::new_from_unsigned(scope, id);
+            assert!(object.set_internal_field(usize::from(guarded), value.into()));
+            assert!(sample.is_instance(scope, object));
+            assert!(!other.is_instance(scope, object));
+            assert_eq!(
+                crate::web_api_object_type(scope, object).unwrap().name(),
+                "Sample"
+            );
+            assert!(other.initialize(scope, object).is_err());
+        }
+    }
+}

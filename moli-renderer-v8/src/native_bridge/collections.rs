@@ -22,7 +22,7 @@ use super::{
         append_child_in_reaction_scope, insert_before_in_reaction_scope,
         remove_child_in_reaction_scope,
     },
-    runtime_ptr_from_object, set_wrapped_handle_array, wrapper_runtime_ptr,
+    runtime_ptr_from_object, set_wrapped_handle_array,
 };
 
 mod bridge_callbacks;

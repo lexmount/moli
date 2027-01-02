@@ -441,6 +441,7 @@ fn platform_wrappers_distinguish_native_node_handles_from_type_fields() {
                 assert!(v8::Local::<v8::External>::try_from(host).is_ok());
             }
             let payload_width = match name {
+                "NodeList" | "HTMLCollection" => Some(if matches!(index, 5 | 23) { 3 } else { 2 }),
                 "DOMRect" => Some(4),
                 "Storage" | "TreeWalker" | "NodeIterator" => Some(2),
                 _ => None,
