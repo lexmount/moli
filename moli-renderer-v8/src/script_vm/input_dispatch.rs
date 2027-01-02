@@ -1842,7 +1842,10 @@ impl ScriptVm {
                 );
                 let event = if is_move {
                     let before_raw = runtime().pointer_origin(pointer_id);
-                    if input_document.contains(runtime(), pointer_dispatch_handle) {
+                    let observed = input_document.contains(runtime(), pointer_dispatch_handle)
+                        && runtime()
+                            .observes_raw_pointer_update(runtime_ptr, pointer_dispatch_handle);
+                    if observed {
                         let _ = dispatch_public_event(
                             scope,
                             runtime_ptr,
@@ -1901,7 +1904,11 @@ impl ScriptVm {
                     else {
                         return Ok(input_dispatch_outcome(false));
                     };
-                    pointer_data.process_capture(scope, runtime_ptr, Some(event));
+                    // Without a raw listener a capture release in gotpointercapture
+                    // must wait until the next input, not preempt this move.
+                    if observed {
+                        pointer_data.process_capture(scope, runtime_ptr, Some(event));
+                    }
                     let after_raw = runtime().pointer_origin(pointer_id);
                     let Some(target) = input_document.target_after_capture(
                         runtime(),

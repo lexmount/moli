@@ -518,6 +518,19 @@ impl DocumentRuntime {
         path
     }
 
+    #[cfg(feature = "devtools")]
+    pub(crate) fn observes_raw_pointer_update(
+        &self,
+        host_ptr: *mut PageScriptHost,
+        target: DomHandle,
+    ) -> bool {
+        let mut path = DispatchTargets::from_vec(
+            self.build_propagation_path(EventTargetHandle::Node(target), true),
+        );
+        self.resolve_document_window_on_path(host_ptr, &mut path);
+        self.event_path_has_observers(&path, "pointerrawupdate", true)
+    }
+
     fn resolve_document_window_on_path(
         &self,
         host_ptr: *mut PageScriptHost,

@@ -38,6 +38,67 @@ async fn pointer_capture_arguments_use_native_receiver_and_webidl_conversion() {
 
 #[cfg(feature = "devtools")]
 #[test]
+fn raw_update_observers_control_when_capture_release_takes_effect() {
+    let deferred = "got move@outer lost move@inner";
+    let immediate = "got raw@outer lost move@inner raw@inner move@inner";
+    for (setup, expected) in [
+        ("", deferred),
+        ("other.addEventListener('pointerrawupdate', raw)", deferred),
+        (
+            "outer.addEventListener('pointerrawupdate', raw);
+             outer.removeEventListener('pointerrawupdate', raw)",
+            deferred,
+        ),
+        (
+            "window.addEventListener('pointerrawupdate', raw, {capture: true, once: true})",
+            "got raw@outer lost move@inner move@inner",
+        ),
+        ("outer.onpointerrawupdate = raw", immediate),
+        (
+            "outer.setAttribute('onpointerrawupdate', 'raw(event)')",
+            immediate,
+        ),
+    ] {
+        let mut vm = new_rendered_test_vm(
+            "https://raw-update-capture.test/",
+            r#"<div id="outer"><div id="inner" style="width:160px;height:160px"></div></div>
+               <div id="other"></div>"#,
+        );
+        vm.eval(
+            r#"
+            const outer = document.getElementById('outer');
+            const inner = document.getElementById('inner');
+            const other = document.getElementById('other');
+            const events = [];
+            function raw(e) { events.push('raw@' + e.target.id); }
+            inner.onpointerdown = e => outer.setPointerCapture(e.pointerId);
+            outer.ongotpointercapture = e => {
+                events.push('got');
+                outer.releasePointerCapture(e.pointerId);
+            };
+            outer.onlostpointercapture = () => events.push('lost');
+            outer.onpointermove = e => events.push('move@' + e.target.id);
+            'ready'
+            "#,
+        )
+        .unwrap();
+        vm.eval(&format!("{setup}; 'ready'")).unwrap();
+        vm.publish_layout_for_test().unwrap();
+        for (kind, x, button) in [
+            ("mousedown", 80.0, 0),
+            ("mousemove", 82.0, -1),
+            ("mousemove", 84.0, -1),
+            ("mouseup", 84.0, 0),
+        ] {
+            vm.dispatch_mouse_event_at_point(x, 80.0, kind, button, None, 0.0, 0.0)
+                .unwrap();
+        }
+        assert_eq!(vm.eval("events.join(' ')").unwrap(), expected, "{setup}");
+    }
+}
+
+#[cfg(feature = "devtools")]
+#[test]
 fn pointer_capture_queries_pending_target_before_native_dispatch() {
     let mut vm = new_rendered_test_vm(
         "https://pointer-capture-pending-query.test/",
