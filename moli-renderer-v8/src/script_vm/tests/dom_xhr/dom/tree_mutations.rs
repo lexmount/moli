@@ -2043,3 +2043,23 @@ fn mutation_record_previous_and_next_sibling_survive_later_edits() {
         .unwrap();
     assert_eq!(result, "true|true|true|true|2");
 }
+
+#[test]
+fn fragment_prepend_moves_existing_children_in_argument_order() {
+    let mut vm = new_parsed_test_vm("https://dom.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const root = document.createDocumentFragment();
+  const elements = ['a', 'b', 'c'].map(name => document.createElement(name));
+  root.append(...elements);
+  root.prepend(elements[2], 'one', elements[1]);
+  return [...Array.from(root.childNodes, n => n.data || n.tagName),
+          root.lastElementChild === elements[0]].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "C|one|B|A|true");
+}
