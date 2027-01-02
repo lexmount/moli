@@ -144,7 +144,10 @@ pub(super) fn install_service_worker_extendable_event_constructors<'s>(
 ) -> Result<()> {
     let (event_template, _) =
         crate::context_bootstrap::IntrinsicInterface::constructor_template(scope, "Event")?;
-    let extendable_template = ExtendableEventTemplateDeclaration::build(scope);
+    let extendable_template = ExtendableEventTemplateDeclaration::build_with_constructor(
+        scope,
+        moli_webapi_declare::WebApiConstructor::Initialized,
+    );
     extendable_template.inherit(event_template);
     moli_webapi_declare::register_plain_receiver(
         scope,
@@ -172,7 +175,10 @@ pub(super) fn install_service_worker_extendable_event_constructors<'s>(
         .initialize(scope, global)
         .map_err(|error| anyhow!("failed to initialize ExtendableEvent global: {error}"))?;
 
-    let message_template = ExtendableMessageEventTemplateDeclaration::build(scope);
+    let message_template = ExtendableMessageEventTemplateDeclaration::build_with_constructor(
+        scope,
+        moli_webapi_declare::WebApiConstructor::Initialized,
+    );
     message_template.inherit(extendable_template);
     let message_ctor = message_template
         .get_function(scope)

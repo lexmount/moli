@@ -765,34 +765,42 @@ pub(crate) fn prepare_worker_event_target_template<'s>(
     exposed_interfaces::prepare_worker_event_target_template(scope, realm_kind)
 }
 
-pub(in crate::context_bootstrap) fn build_profiled_exposed_interface_template<'s>(
-    scope: &mut v8::PinScope<'s, '_, ()>,
+// A template override supplies a V8 callback outside the normal native
+// allocation path. Plan it without building its template so an inherited
+// member can account for every possible receiver before installation.
+type TemplateOverride = for<'s, 'i> fn(
+    &mut v8::PinScope<'s, 'i, ()>,
+    self::specs::ConstructorSpec,
+    exposed_interfaces::TemplateBuildProfile,
+) -> Result<v8::Local<'s, v8::FunctionTemplate>>;
+
+fn template_override(
     spec: self::specs::ConstructorSpec,
     profile: exposed_interfaces::TemplateBuildProfile,
-) -> Result<v8::Local<'s, v8::FunctionTemplate>> {
+) -> Option<TemplateOverride> {
     if profile == exposed_interfaces::TemplateBuildProfile::Window {
-        let template = build_constructor_template(scope, spec)?;
-        if spec.interface.name() == "XMLHttpRequest" {
-            crate::network_host::install_window_xml_http_request_template_bindings(scope, template);
-        }
-        return Ok(template);
+        return None;
     }
-    let template = match spec.interface.name() {
-        "DOMMatrixReadOnly" => build_constructor_template_with_callback(
-            scope,
-            spec,
-            0,
-            profile,
-            geometry_runtime::dom_matrix_readonly_worker_constructor_callback,
-        )?,
-        "DOMMatrix" => build_constructor_template_with_callback(
-            scope,
-            spec,
-            0,
-            profile,
-            geometry_runtime::dom_matrix_worker_constructor_callback,
-        )?,
-        "StorageManager" => {
+    Some(match spec.interface.name() {
+        "DOMMatrixReadOnly" => |scope, spec, profile| {
+            build_constructor_template_with_callback(
+                scope,
+                spec,
+                0,
+                profile,
+                geometry_runtime::dom_matrix_readonly_worker_constructor_callback,
+            )
+        },
+        "DOMMatrix" => |scope, spec, profile| {
+            build_constructor_template_with_callback(
+                scope,
+                spec,
+                0,
+                profile,
+                geometry_runtime::dom_matrix_worker_constructor_callback,
+            )
+        },
+        "StorageManager" => |scope, spec, _| {
             let template = navigator_runtime::build_storage_manager_worker_template(scope);
             template.read_only_prototype();
             exposed_interfaces::install_interface_template_metadata(
@@ -800,9 +808,9 @@ pub(in crate::context_bootstrap) fn build_profiled_exposed_interface_template<'s
                 template,
                 spec.interface,
             )?;
-            template
-        }
-        "AbortSignal" => {
+            Ok(template)
+        },
+        "AbortSignal" => |scope, spec, _| {
             let template = WorkerAbortSignalTemplateDeclaration::build(scope);
             template.read_only_prototype();
             exposed_interfaces::install_interface_template_metadata(
@@ -810,9 +818,9 @@ pub(in crate::context_bootstrap) fn build_profiled_exposed_interface_template<'s
                 template,
                 spec.interface,
             )?;
-            template
-        }
-        "AbortController" => {
+            Ok(template)
+        },
+        "AbortController" => |scope, spec, _| {
             let template = WorkerAbortControllerTemplateDeclaration::build(scope);
             template.read_only_prototype();
             exposed_interfaces::install_interface_template_metadata(
@@ -820,17 +828,58 @@ pub(in crate::context_bootstrap) fn build_profiled_exposed_interface_template<'s
                 template,
                 spec.interface,
             )?;
-            template
-        }
-        "EventSource" => build_constructor_template_with_callback(
+            Ok(template)
+        },
+        "EventSource" => |scope, spec, profile| {
+            build_constructor_template_with_callback(
+                scope,
+                spec,
+                1,
+                profile,
+                worker_unsupported_constructor_callback,
+            )
+        },
+        _ => return None,
+    })
+}
+
+#[derive(Clone, Copy)]
+enum TemplateBuilder {
+    // Canonical constructors own native initialization through return.
+    // They cannot publish a provisional object, even on failure. A builder
+    // which invokes script with that receiver must use an override instead.
+    Native,
+    Mixed,
+    Override(TemplateOverride),
+}
+
+fn build_profiled_exposed_interface_template<'s>(
+    scope: &mut v8::PinScope<'s, '_, ()>,
+    spec: self::specs::ConstructorSpec,
+    profile: exposed_interfaces::TemplateBuildProfile,
+    builder: TemplateBuilder,
+) -> Result<v8::Local<'s, v8::FunctionTemplate>> {
+    use moli_webapi_declare::WebApiConstructor;
+    let template = match builder {
+        TemplateBuilder::Override(build) => build(scope, spec, profile)?,
+        TemplateBuilder::Native => build_constructor_template_for_profile(
             scope,
             spec,
-            1,
             profile,
-            worker_unsupported_constructor_callback,
+            WebApiConstructor::Initialized,
         )?,
-        _ => build_constructor_template_for_profile(scope, spec, profile)?,
+        TemplateBuilder::Mixed => build_constructor_template_for_profile(
+            scope,
+            spec,
+            profile,
+            WebApiConstructor::Callback,
+        )?,
     };
+    if profile == exposed_interfaces::TemplateBuildProfile::Window
+        && spec.interface.name() == "XMLHttpRequest"
+    {
+        crate::network_host::install_window_xml_http_request_template_bindings(scope, template);
+    }
     if profile == exposed_interfaces::TemplateBuildProfile::DedicatedWorker
         && spec.interface.name() == "FileSystemFileHandle"
     {

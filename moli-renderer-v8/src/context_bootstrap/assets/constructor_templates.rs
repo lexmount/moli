@@ -78,18 +78,25 @@ use moli_webapi::rtc::{
     rtc_session_description_constructor_callback,
 };
 use moli_webapi::web_audio;
+use moli_webapi_declare::WebApiConstructor;
 
 pub(in crate::context_bootstrap) fn build_constructor_template<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     spec: ConstructorSpec,
 ) -> Result<v8::Local<'s, v8::FunctionTemplate>> {
-    build_constructor_template_for_profile(scope, spec, TemplateBuildProfile::Window)
+    build_constructor_template_for_profile(
+        scope,
+        spec,
+        TemplateBuildProfile::Window,
+        WebApiConstructor::Callback,
+    )
 }
 
 pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     spec: ConstructorSpec,
     profile: TemplateBuildProfile,
+    constructor: fn(v8::Local<'s, v8::FunctionTemplate>) -> WebApiConstructor<'s>,
 ) -> Result<v8::Local<'s, v8::FunctionTemplate>> {
     let template = match spec.kind {
         ConstructorKind::WebGpu => {
@@ -456,8 +463,12 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
             .build(scope)
         }
         ConstructorKind::Stream => {
-            moli_webapi::streams::build_constructor_template(scope, spec.interface.name())
-                .expect("constructible stream interface must have a template")
+            // A source or sink can run script with a controller during
+            // setup. Keep the stream library's callback contract.
+            let template =
+                moli_webapi::streams::build_constructor_template(scope, spec.interface.name())
+                    .expect("constructible stream interface must have a template");
+            return finalize_constructor_template(scope, spec, template.into(), profile);
         }
         ConstructorKind::Blob => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
@@ -1047,8 +1058,12 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
             .length(2)
             .build(scope)
         }
-        ConstructorKind::AudioContext => build_audio_context_constructor_template(scope),
-        ConstructorKind::AudioWorkletNode => build_audio_worklet_node_constructor_template(scope),
+        ConstructorKind::AudioContext => {
+            build_audio_context_constructor_template(scope, constructor)
+        }
+        ConstructorKind::AudioWorkletNode => {
+            build_audio_worklet_node_constructor_template(scope, constructor)
+        }
         ConstructorKind::GainNode => {
             v8::FunctionTemplate::builder(moli_webapi_declare::web_api_constructor!(
                 web_api_interfaces::GainNode,
@@ -1255,9 +1270,9 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
             .build(scope)
         }
         ConstructorKind::AbstractRange => build_abstract_range_template(scope),
-        ConstructorKind::Range => build_range_constructor_template(scope),
+        ConstructorKind::Range => build_range_constructor_template(scope, constructor),
         ConstructorKind::OpaqueRange => build_opaque_range_template(scope),
-        ConstructorKind::StaticRange => build_static_range_constructor_template(scope),
+        ConstructorKind::StaticRange => build_static_range_constructor_template(scope, constructor),
         ConstructorKind::AudioProcessingEvent => {
             super::super::events::audio::build_audio_event_template(
                 scope,
@@ -1286,7 +1301,7 @@ pub(in crate::context_bootstrap) fn build_constructor_template_for_profile<'s>(
             .build(scope)
         }
     };
-    finalize_constructor_template(scope, spec, template, profile)
+    finalize_constructor_template(scope, spec, constructor(template), profile)
 }
 
 pub(in crate::context_bootstrap) fn build_constructor_template_with_callback<'s>(
@@ -1299,15 +1314,19 @@ pub(in crate::context_bootstrap) fn build_constructor_template_with_callback<'s>
     let template = v8::FunctionTemplate::builder(callback)
         .length(length)
         .build(scope);
-    finalize_constructor_template(scope, spec, template, profile)
+    finalize_constructor_template(scope, spec, template.into(), profile)
 }
 
 fn finalize_constructor_template<'s>(
     scope: &mut v8::PinScope<'s, '_, ()>,
     spec: ConstructorSpec,
-    template: v8::Local<'s, v8::FunctionTemplate>,
+    template: WebApiConstructor<'s>,
     profile: TemplateBuildProfile,
 ) -> Result<v8::Local<'s, v8::FunctionTemplate>> {
+    // Register before the first member is installed. Recover the local
+    // handle for V8 metadata and prototype installation.
+    moli_webapi_declare::register_web_api_constructor(scope, spec.interface, template)?;
+    let template = template.template();
     let class_name = v8_string(scope, spec.interface.name()).ok_or_else(|| {
         anyhow!(
             "failed to allocate context bootstrap class `{}`",
@@ -1323,25 +1342,6 @@ fn finalize_constructor_template<'s>(
         template.read_only_prototype();
     }
 
-    // Receiver signatures need the owner before any member is installed.
-    // Keep @@toStringTag in its original position among prototype keys.
-    // Window node constructors return factory wrappers. Event targets commit
-    // their native state before exposing the receiver, including aliases and
-    // detached wrappers. Workers have an independent constructor graph.
-    if profile == TemplateBuildProfile::Window
-        && (spec
-            .interface
-            .is_or_inherits(web_api_interfaces::Node::DESCRIPTOR)
-            || spec.kind == ConstructorKind::EventTarget)
-    {
-        moli_webapi_declare::register_published_web_api_constructor(
-            scope,
-            spec.interface,
-            template,
-        )?;
-    } else {
-        moli_webapi_declare::register_web_api_constructor(scope, spec.interface, template)?;
-    }
     install_constructor_template_bindings(scope, template, spec, profile);
     install_interface_template_tag(scope, template, spec.interface);
     super::super::webgpu::install(scope, template, spec.interface.name());

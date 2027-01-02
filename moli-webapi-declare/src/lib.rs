@@ -243,8 +243,8 @@
 //! access policies, receiver access checks, Promise callbacks and exported
 //! callbacks retain their regular checks. A setter is evaluated separately.
 //! By default, signed callbacks also check that initialization committed a
-//! compatible field. For hierarchies that cannot expose provisional receivers,
-//! [`register_published_web_api_constructor`] lets ordinary signed callbacks
+//! compatible field. For [`WebApiConstructor::Initialized`] templates with
+//! no provisional receivers in their hierarchy, ordinary signed callbacks
 //! proceed directly from V8 to the implementation. Snapshots retain the
 //! initialization check. Choose a `resolved_*` handler when the implementation
 //! needs the concrete interface. These handlers also check subtype ownership
@@ -386,12 +386,11 @@ macro_rules! web_api_constructor {
 }
 
 pub use brand::{
-    WebApiInstance, WebApiObjectTemplate, WebApiType, enable_web_api_signatures,
+    WebApiConstructor, WebApiInstance, WebApiObjectTemplate, WebApiType, enable_web_api_signatures,
     enable_web_api_signatures_for, implements_interface, initialize_web_api_object,
-    register_plain_receiver, register_published_web_api_constructor, register_web_api_constructor,
-    register_web_api_interfaces, register_web_api_type_field, web_api_object,
-    web_api_object_target, web_api_object_template, web_api_object_type,
-    web_api_object_with_prototype,
+    register_plain_receiver, register_web_api_constructor, register_web_api_interfaces,
+    register_web_api_type_field, web_api_object, web_api_object_target, web_api_object_template,
+    web_api_object_type, web_api_object_with_prototype,
 };
 
 pub use cross_origin::{

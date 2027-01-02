@@ -302,6 +302,64 @@ fn window_signatures_require_the_registered_interface_template() {
 }
 
 #[test]
+fn receiver_adapters_follow_the_constructor_graph_without_building_descendants() {
+    use super::metadata::TemplateBuildProfile;
+    use moli_webapi_declare::__private::prototype_member_signature;
+    crate::ensure_v8_for_test();
+    for (profile, owner, child, direct) in [
+        (
+            TemplateBuildProfile::Window,
+            "EventTarget",
+            "AbortSignal",
+            true,
+        ),
+        (
+            TemplateBuildProfile::DedicatedWorker,
+            "EventTarget",
+            "AbortSignal",
+            false,
+        ),
+        (TemplateBuildProfile::Window, "Node", "HTMLDivElement", true),
+        (TemplateBuildProfile::Window, "Event", "MessageEvent", true),
+        (TemplateBuildProfile::Window, "AbstractRange", "Range", true),
+        (
+            TemplateBuildProfile::Window,
+            "BaseAudioContext",
+            "AudioContext",
+            true,
+        ),
+        (
+            TemplateBuildProfile::DedicatedWorker,
+            "Event",
+            "MessageEvent",
+            true,
+        ),
+    ] {
+        let mut isolate = v8::Isolate::new(Default::default());
+        v8::scope!(let scope, &mut isolate);
+        let specs = crate::context_bootstrap::specs::constructor_specs();
+        let registry =
+            super::ExposedInterfaceTemplateRegistry::install(scope, specs, profile).unwrap();
+        moli_webapi_declare::enable_web_api_signatures(scope);
+        let parent = registry.id_by_name(owner).unwrap();
+        let child = registry.id_by_name(child).unwrap();
+        let template = registry.get_or_build_template(scope, parent).unwrap();
+        let prototype = template.prototype_template(scope);
+        let descriptor = crate::web_api_interfaces::descriptor(owner).unwrap();
+        let member = prototype_member_signature(scope, descriptor, prototype).unwrap();
+        assert_eq!(member.published, direct, "{profile:?} {owner}");
+        assert_eq!(registry.build_count(child), 0);
+        registry.get_or_build_template(scope, child).unwrap();
+        assert_eq!(
+            prototype_member_signature(scope, descriptor, prototype)
+                .unwrap()
+                .published,
+            direct
+        );
+    }
+}
+
+#[test]
 fn entered_context_template_build_is_isolate_cached_and_realm_neutral() {
     crate::ensure_v8_for_test();
     let mut isolate = v8::Isolate::new(Default::default());

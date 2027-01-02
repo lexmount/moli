@@ -881,13 +881,13 @@ fn published_signatures_skip_field_reads_only_for_ordinary_installed_callbacks()
         let owner = base.illegal_constructor_template(scope);
         let derived = child.illegal_constructor_template(scope);
         derived.inherit(owner);
-        let register = if published {
-            crate::register_published_web_api_constructor
+        let constructor = if published {
+            crate::WebApiConstructor::Initialized
         } else {
-            register_web_api_constructor
+            crate::WebApiConstructor::Callback
         };
-        register(scope, base, owner).unwrap();
-        register(scope, child, derived).unwrap();
+        register_web_api_constructor(scope, base, constructor(owner)).unwrap();
+        register_web_api_constructor(scope, child, constructor(derived)).unwrap();
         let prototype = owner.prototype_template(scope);
         Batch::initialize_prototype_template(scope, prototype);
         Aliases::initialize_prototype_template(scope, prototype);
@@ -948,12 +948,12 @@ fn only_a_matching_published_signature_closes_its_static_subtree() {
         crate::enable_web_api_signatures(scope);
         let base = interfaces::Base::DESCRIPTOR;
         let owner = base.illegal_constructor_template(scope);
-        let register = if published {
-            crate::register_published_web_api_constructor
+        let constructor = if published {
+            crate::WebApiConstructor::Initialized
         } else {
-            register_web_api_constructor
+            crate::WebApiConstructor::Callback
         };
-        register(scope, base, owner).unwrap();
+        register_web_api_constructor(scope, base, constructor(owner)).unwrap();
         let unrelated = v8::ObjectTemplate::new(scope);
         assert!(super::prototype_member_signature(scope, base, unrelated).is_none());
         let prototype = owner.prototype_template(scope);
@@ -972,6 +972,55 @@ fn only_a_matching_published_signature_closes_its_static_subtree() {
         } else {
             result.unwrap();
             assert!(super::prototype_member_signature(scope, base, prototype).is_none());
+        }
+    }
+}
+
+#[test]
+fn provisional_descendants_cannot_invalidate_a_direct_signature() {
+    ensure_v8();
+    for child_first in [true, false] {
+        let mut isolate = v8::Isolate::new(Default::default());
+        v8::scope!(let scope, &mut isolate);
+        interfaces::CATALOG.install(scope, []).unwrap();
+        crate::enable_web_api_signatures(scope);
+        let base = interfaces::Base::DESCRIPTOR;
+        let child = interfaces::Sample::DESCRIPTOR;
+        let owner = base.illegal_constructor_template(scope);
+        let derived = child.illegal_constructor_template(scope);
+        derived.inherit(owner);
+        if child_first {
+            register_web_api_constructor(scope, child, derived).unwrap();
+        }
+        register_web_api_constructor(scope, base, crate::WebApiConstructor::Initialized(owner))
+            .unwrap();
+        let prototype = owner.prototype_template(scope);
+        let signature = super::prototype_member_signature(scope, base, prototype).unwrap();
+        assert_eq!(signature.published, !child_first);
+        if child_first {
+            // A second installer must not promote an existing callback.
+            register_web_api_constructor(
+                scope,
+                child,
+                crate::WebApiConstructor::Initialized(derived),
+            )
+            .unwrap();
+            assert!(
+                !super::prototype_member_signature(scope, base, prototype)
+                    .unwrap()
+                    .published
+            );
+        } else {
+            let layout = derived.instance_template(scope);
+            let fields = layout.internal_field_count();
+            assert!(register_web_api_constructor(scope, child, derived).is_err());
+            assert_eq!(layout.internal_field_count(), fields);
+            register_web_api_constructor(
+                scope,
+                child,
+                crate::WebApiConstructor::Initialized(derived),
+            )
+            .unwrap();
         }
     }
 }
