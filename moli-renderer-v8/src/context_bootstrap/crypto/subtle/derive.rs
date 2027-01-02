@@ -397,6 +397,13 @@ pub(crate) fn derive_kdf_bytes(
     }
 }
 
+pub(crate) fn kdf_job_length(algorithm: WebCryptoKeyAlgorithm) -> WebCryptoJobLength {
+    match algorithm {
+        WebCryptoKeyAlgorithm::Pbkdf2 => WebCryptoJobLength::Long,
+        _ => WebCryptoJobLength::Short,
+    }
+}
+
 pub(crate) fn optional_derive_bits_length<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     args: &v8::FunctionCallbackArguments<'s>,
@@ -573,9 +580,16 @@ pub(crate) fn crypto_subtle_derive_bits_callback<'s>(
                 return;
             }
             if let Some((handle, completion_tx)) = register_webcrypto_task(scope, &promise) {
-                spawn_webcrypto_bytes_task(handle, completion_tx, move || {
-                    derive_kdf_bytes(algorithm, params, &base_key, length_bits)
-                });
+                spawn_webcrypto_job(
+                    handle,
+                    completion_tx,
+                    kdf_job_length(algorithm),
+                    move || {
+                        derive_kdf_bytes(algorithm, params, &base_key, length_bits)
+                            .map(WebCryptoTaskResult::Bytes)
+                            .map_err(WebCryptoRejection::from)
+                    },
+                );
                 return;
             }
             let bytes = match derive_kdf_bytes(algorithm, params, &base_key, length_bits) {
