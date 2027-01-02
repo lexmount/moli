@@ -420,7 +420,7 @@ impl PageScriptHost {
         if completion.network_failure().is_some() {
             self.record_historical_child_document_load_network(&completion);
         }
-        let (target, network_attribution, result, reserved_client) =
+        let (target, network_attribution, result, mut reserved_client) =
             completion.into_application_parts();
         let result = match result {
             Ok(ChildDocumentLoadOutcome::Redirect(fetch)) => {
@@ -528,6 +528,9 @@ impl PageScriptHost {
                     );
                 }
                 if let Some(violation) = enforced_violation {
+                    if let Some(network) = loaded.document_network.take() {
+                        self.record_child_document_load_network(&network_attribution, network);
+                    }
                     Err(format!(
                         "child document response blocked by Content Security Policy `{}` for `{}`",
                         violation.effective_directive, violation.blocked_uri
@@ -549,6 +552,7 @@ impl PageScriptHost {
                 .is_some_and(|entry| entry.has_cached_snapshot());
         let window_commit_preflight = self.capture_child_document_window_commit_preflight(handle);
         let mut completed_document_network = None;
+        let mut navigation_loader = Some(pending.resource_loader.clone());
         let mut body_activity = ChildDocumentLoadBodyActivity::NoPageCodeOrEventDispatch;
         let snapshot_to_install = match result {
             Ok(ChildDocumentLoadOutcome::Redirect(_)) => {
@@ -592,19 +596,14 @@ impl PageScriptHost {
                         ),
                     );
                 }
-                self.clear_child_browsing_context_pending_navigation(handle);
-                if let Some(entry) = self.child_browsing_contexts.get_mut(&handle) {
-                    entry.restore_navigation_entry_seed_from_committed();
-                }
-                self.sync_existing_child_browsing_context_window_state(scope, handle);
-                self.reject_replaced_service_worker_child_client_navigation(
-                    handle,
-                    "Cannot navigate to URL.".to_owned(),
-                );
-                let _ = self.finish_child_frame_navigation_without_load_dispatch(
-                    handle,
-                    target.navigation_load(),
-                );
+                self.keep_child_document_after_navigation(scope, target);
+                return ChildDocumentLoadApplication::Applied {
+                    followup: None,
+                    body_activity,
+                };
+            }
+            Err(error) if error == moli_fetch::NET_ERR_ABORTED_ERROR_TEXT => {
+                self.keep_child_document_after_navigation(scope, target);
                 return ChildDocumentLoadApplication::Applied {
                     followup: None,
                     body_activity,
@@ -713,7 +712,7 @@ impl PageScriptHost {
                     "child document load failed"
                 );
                 self.clear_child_browsing_context_pending_navigation(handle);
-                let Some(entry) = self.child_browsing_contexts.get_mut(&handle) else {
+                if !self.child_browsing_contexts.contains_key(&handle) {
                     let _ = self.finish_child_frame_navigation_without_load_dispatch(
                         handle,
                         target.navigation_load(),
@@ -726,17 +725,32 @@ impl PageScriptHost {
                         ),
                         body_activity,
                     };
-                };
-                entry.clear_cached_snapshot();
+                }
+
                 self.reject_replaced_service_worker_child_client_navigation(
                     handle,
                     format!("Cannot navigate to URL: {error}"),
                 );
-                let _ = self.finish_child_frame_navigation_without_load_dispatch(
-                    handle,
-                    target.navigation_load(),
-                );
-                None
+                if self.frame_owner_always_hosts_document(handle) {
+                    // The error page is not the response, so it takes neither
+                    // the worker client nor the loader of the navigation.
+                    reserved_client = None;
+                    navigation_loader = None;
+                    self.commit_child_error_page(
+                        handle,
+                        document_credentialless,
+                        credentialless_storage_nonce,
+                    )
+                } else {
+                    if let Some(entry) = self.child_browsing_contexts.get_mut(&handle) {
+                        entry.clear_cached_snapshot();
+                    }
+                    let _ = self.finish_child_frame_navigation_without_load_dispatch(
+                        handle,
+                        target.navigation_load(),
+                    );
+                    None
+                }
             }
         };
         let mut initial_classic_ready_work = None;
@@ -768,7 +782,7 @@ impl PageScriptHost {
                 snapshot,
                 window_commit,
                 false,
-                Some(pending.resource_loader.clone()),
+                navigation_loader,
             ) else {
                 if let Some(network) = completed_document_network {
                     self.record_child_document_load_network(&network_attribution, network);
@@ -816,6 +830,58 @@ impl PageScriptHost {
             ))),
             body_activity,
         }
+    }
+
+    /// Ends a navigation that leaves the frame with the Document it has.
+    fn keep_child_document_after_navigation(
+        &mut self,
+        scope: &mut v8::PinScope<'_, '_>,
+        target: ChildDocumentNavigationFetchTarget,
+    ) {
+        let handle = target.child_handle();
+        self.clear_child_browsing_context_pending_navigation(handle);
+        if let Some(entry) = self.child_browsing_contexts.get_mut(&handle) {
+            entry.restore_navigation_entry_seed_from_committed();
+        }
+
+        self.sync_existing_child_browsing_context_window_state(scope, handle);
+        self.reject_replaced_service_worker_child_client_navigation(
+            handle,
+            "Cannot navigate to URL.".to_owned(),
+        );
+        let _ = self
+            .finish_child_frame_navigation_without_load_dispatch(handle, target.navigation_load());
+    }
+
+    /// Commits the page that stands for a failed navigation. It loads like any
+    /// other document, so the frame still sends its `load` event. The history
+    /// entry keeps the address that failed.
+    fn commit_child_error_page(
+        &mut self,
+        handle: DomHandle,
+        credentialless: bool,
+        credentialless_storage_nonce: Option<moli_storage_key::OpaqueOriginNonce>,
+    ) -> Option<super::super::ChildBrowsingContextSnapshot> {
+        let snapshot = super::super::ChildBrowsingContextSnapshot::error_page();
+        let bootstrap = super::super::ChildBrowsingContextBootstrap::Url(snapshot.url.clone());
+        let sandbox = self.child_browsing_context_sandbox_policy_from_owner(handle);
+        let permissions_policy = self.child_browsing_context_permissions_policy_for_document(
+            handle,
+            &bootstrap,
+            sandbox,
+            &snapshot.policy_container.permissions_policy,
+        );
+
+        let entry = self.child_browsing_contexts.get_mut(&handle)?;
+        entry.set_document_permissions_policy(permissions_policy);
+        entry.commit_new_child_document(
+            bootstrap,
+            Some(&snapshot),
+            sandbox,
+            credentialless,
+            credentialless_storage_nonce,
+        );
+        self.cache_child_snapshot_with_current_document_policy(handle, snapshot)
     }
 
     fn finish_pending_child_document_navigation_owner_request(

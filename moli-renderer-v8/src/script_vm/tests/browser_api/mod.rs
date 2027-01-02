@@ -38,6 +38,7 @@ mod event_constructor_type;
 mod event_handlers;
 mod event_listener_options;
 mod events_selection_storage;
+mod failed_frames;
 mod font_face_event_init;
 mod fontface_descriptors;
 mod fonts;

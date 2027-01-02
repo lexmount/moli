@@ -78,6 +78,13 @@ impl ChildBrowsingContextSnapshot {
         Self::new(url, markup, Some("text/html".to_owned()))
     }
 
+    pub(crate) fn error_page() -> Self {
+        Self::html(
+            Url::parse("chrome-error://chromewebdata/").expect("static error page URL is valid"),
+            "<!DOCTYPE html><html><head></head><body></body></html>".to_owned(),
+        )
+    }
+
     pub(crate) fn about_blank(fallback_base_url: Url) -> Self {
         Self::html(
             Url::parse("about:blank").expect("static about:blank should parse"),
