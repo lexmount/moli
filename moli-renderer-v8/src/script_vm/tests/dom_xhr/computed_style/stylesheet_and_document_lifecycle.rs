@@ -863,6 +863,42 @@ fn removing_inline_shadow_stylesheet_invalidates_its_former_scope() {
 }
 
 #[test]
+fn cssom_layer_block_edits_reorder_rules_in_other_sheets() {
+    let mut vm = new_parsed_test_vm(
+        "https://cssom-layer-order.test/",
+        r#"<!doctype html>
+        <style></style>
+        <style>
+          @layer first { #target { --winner: first } }
+          @layer second { #target { --winner: second } }
+        </style>
+        <div id="target"></div>"#,
+    );
+
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const sheet = document.styleSheets[0];
+  const target = document.getElementById('target');
+  const winner = () => getComputedStyle(target).getPropertyValue('--winner').trim();
+  const winners = [winner()];
+  for (const rule of ['@layer second {}', '@layer second { .other { color: red } }']) {
+    sheet.insertRule(rule, 0);
+    winners.push(winner());
+    sheet.deleteRule(0);
+    winners.push(winner());
+  }
+  return winners.join('|');
+})()
+"#,
+        )
+        .expect("editing an earlier sheet should update the layer order");
+
+    assert_eq!(result, "second|first|second|first|second");
+}
+
+#[test]
 fn inline_cssom_rule_edit_keeps_the_sheet_parser_context() {
     let mut vm = new_storage_test_vm("https://inline-sheet-cssom.test/page/index.html");
 
