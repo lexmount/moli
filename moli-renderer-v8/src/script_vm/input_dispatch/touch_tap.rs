@@ -93,19 +93,54 @@ fn tap_event_coordinates(
         .map(|transform| position.coordinates(Some(transform))))
 }
 
+impl TouchTapRelease {
+    fn click_target(&self, host: &PageScriptHost, tap: PendingTouchTap) -> Option<DomHandle> {
+        let dom = host.dom_host();
+        if !dom.is_connected(self.target)
+            || dom.owner_document_handle(self.target) != Some(tap.document)
+        {
+            return None;
+        }
+        // A listener may have detached the contact or moved it to another
+        // subtree. Only use its former parent if pointerup reached that parent.
+        if tap.removed_from == Some(self.target) {
+            return Some(self.target);
+        }
+        if !dom.is_connected(tap.target) {
+            return None;
+        }
+        // Use the pointer targets and the tree at click time. Compatibility
+        // mousedown and mouseup are hit-tested separately and may be suppressed.
+        if self.captured {
+            Some(self.target)
+        } else {
+            crate::native_bridge::common_flat_tree_ancestor(dom, tap.target, self.target)
+        }
+    }
+}
+
 pub(super) fn dispatch_touch_tap_activation(
     scope: &mut v8::PinScope<'_, '_>,
     runtime_ptr: *mut crate::native_bridge::PageScriptHost,
     tap: PendingTouchTap,
-    x: f64,
-    y: f64,
+    release: TouchTapRelease,
     completed_tap: &mut Option<TouchTapState>,
 ) -> Result<RendererInputDispatchOutcome> {
-    if !touch_tap_is_live(unsafe { &*runtime_ptr }, tap) {
+    // Compatibility mouse events can still reach a live release target
+    // even when the original touch target no longer qualifies for a click.
+    let can_send_mouse = |host: &PageScriptHost| {
+        let dom = host.dom_host();
+        touch_tap_document_is_live(host, tap)
+            && (dom.is_connected(tap.target)
+                || (dom.is_connected(release.target)
+                    && dom.owner_document_handle(release.target) == Some(tap.document)))
+    };
+    if !can_send_mouse(unsafe { &*runtime_ptr }) {
         return Ok(input_dispatch_outcome(true));
     }
     unsafe { &mut *runtime_ptr }.set_hover_sample(None);
-    let position = InputPosition::headless(x, y);
+    let position = release.position;
+    let (x, y) = position.root;
     let coordinates = |target, sample: Option<&PublishedFrameGeometry>| {
         tap_event_coordinates(unsafe { &*runtime_ptr }, position, target, sample)
     };
@@ -124,7 +159,7 @@ pub(super) fn dispatch_touch_tap_activation(
     }
     let pressed;
     if !tap.suppress_mouse {
-        if !touch_tap_is_live(unsafe { &*runtime_ptr }, tap) {
+        if !can_send_mouse(unsafe { &*runtime_ptr }) {
             return Ok(input_dispatch_outcome(true));
         }
         let Some(event_coordinates) = coordinates(hit, fallback_sample.as_deref())? else {
@@ -143,7 +178,7 @@ pub(super) fn dispatch_touch_tap_activation(
         ) {
             let _ = dispatch_public_event(scope, runtime_ptr, hit, event);
         }
-        if !touch_tap_is_live(unsafe { &*runtime_ptr }, tap) {
+        if !can_send_mouse(unsafe { &*runtime_ptr }) {
             return Ok(input_dispatch_outcome(true));
         }
         (hover, fallback_sample) = update_tap_hover(scope, runtime_ptr, position)?;
@@ -151,7 +186,7 @@ pub(super) fn dispatch_touch_tap_activation(
             return Ok(input_dispatch_outcome(true));
         };
         hit = next;
-        if !touch_tap_is_live(unsafe { &*runtime_ptr }, tap)
+        if !can_send_mouse(unsafe { &*runtime_ptr })
             || is_disabled_form_control(unsafe { &*runtime_ptr }, hit)
         {
             return Ok(input_dispatch_outcome(true));
@@ -217,16 +252,14 @@ pub(super) fn dispatch_touch_tap_activation(
         pressed = hit;
     }
     let host = unsafe { &*runtime_ptr };
-    if !touch_tap_is_live(host, tap)
+    if !touch_tap_document_is_live(host, tap)
         || !host.dom_host().is_connected(pressed)
         || host.dom_host().owner_document_handle(pressed) != Some(tap.document)
         || host.dom_host().owner_document_handle(hit) != Some(tap.document)
     {
         return Ok(input_dispatch_outcome(true));
     }
-    let Some(target) =
-        crate::native_bridge::common_flat_tree_ancestor(host.dom_host(), pressed, hit)
-    else {
+    let Some(target) = release.click_target(host, tap) else {
         return Ok(input_dispatch_outcome(true));
     };
     let Some(event_coordinates) = coordinates(hit, fallback_sample.as_deref())? else {

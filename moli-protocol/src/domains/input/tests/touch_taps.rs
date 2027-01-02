@@ -241,28 +241,40 @@ async fn touch_tap_runs_submit_default_action() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn touch_tap_click_keeps_touch_target_after_pointer_capture() {
-    let mut ctx = TestContext::new();
-    load_tap_fixture(
-        &mut ctx,
-        r#"
-        window.captureClicks=0;
-        const capture=document.getElementById('before');
-        tap.addEventListener('pointerdown',e=>capture.setPointerCapture(e.pointerId));
-        capture.addEventListener('click',()=>captureClicks++);
-    "#,
-    )
-    .await;
-    contact(&mut ctx, 26000, "touchStart", json!([{"x":20,"y":20}])).await;
-    contact(&mut ctx, 26001, "touchEnd", json!([])).await;
-    assert_eq!(
-        evaluate_string(
+async fn touch_tap_click_follows_the_capture_in_effect_at_pointerup() {
+    for (release_early, expected) in [
+        (false, json!(["before", 0, 1, false, false])),
+        (true, json!(["tap", 1, 0, false, true])),
+    ] {
+        let mut ctx = TestContext::new();
+        load_tap_fixture(
             &mut ctx,
-            "JSON.stringify([clicks,captureClicks,capture.hasPointerCapture(pointerId),tap.checked])"
+            &format!(
+                r#"
+                window.captureClicks = 0;
+                const capture = document.getElementById('before');
+                tap.addEventListener('pointerdown', e => {{
+                    capture.setPointerCapture(e.pointerId);
+                    if ({release_early}) capture.releasePointerCapture(e.pointerId);
+                }});
+                document.addEventListener('pointerup', e => window.upTarget = e.target.id);
+                capture.addEventListener('click', () => captureClicks++);
+            "#,
+            ),
         )
-        .await,
-        "[1,0,false,true]"
-    );
+        .await;
+        contact(&mut ctx, 26000, "touchStart", json!([{"x":20,"y":20}])).await;
+        contact(&mut ctx, 26001, "touchEnd", json!([])).await;
+        assert_eq!(
+            evaluate_string(
+                &mut ctx,
+                "JSON.stringify([upTarget,clicks,captureClicks,capture.hasPointerCapture(pointerId),tap.checked])",
+            )
+            .await,
+            expected.to_string(),
+            "release_early={release_early}",
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

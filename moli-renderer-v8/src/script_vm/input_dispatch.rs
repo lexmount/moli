@@ -626,6 +626,12 @@ const TOUCH_POINTER_ID: i32 = 2;
 // this radius cannot become a tap, even if it returns to its starting point.
 const TOUCH_TAP_SLOP: f64 = 16.0;
 
+struct TouchTapRelease {
+    position: InputPosition,
+    target: DomHandle,
+    captured: bool,
+}
+
 pub(crate) enum MouseDispatchCompletion {
     FinishTurn,
     DeferToBatch,
@@ -741,8 +747,11 @@ fn buttons_for_touch_pointer_event(event_name: &str) -> i32 {
 }
 
 fn touch_tap_is_live(runtime: &crate::native_bridge::PageScriptHost, tap: PendingTouchTap) -> bool {
-    runtime.dom_host().is_connected(tap.target)
-        && runtime.dom_host().owner_document_handle(tap.target) == Some(tap.document)
+    runtime.dom_host().is_connected(tap.target) && touch_tap_document_is_live(runtime, tap)
+}
+
+fn touch_tap_document_is_live(runtime: &PageScriptHost, tap: PendingTouchTap) -> bool {
+    runtime.dom_host().owner_document_handle(tap.target) == Some(tap.document)
         // Compatibility mouse events hit-test again after pointerup. A tap
         // that dismissed a modal must not activate the page it uncovered.
         && runtime.dom_host().active_modal_dialog_for_document(tap.document) == tap.modal_dialog
@@ -2673,6 +2682,7 @@ impl ScriptVm {
                 .owner_document_handle(*target)
         {
             tap = Some(PendingTouchTap {
+                removed_from: None,
                 click_count: touch_tap::next_click_count(
                     previous, *target, document, point.x, point.y,
                 ),
@@ -2741,6 +2751,7 @@ impl ScriptVm {
         let document = self.document_runtime.document_handle();
         let sampled = self._context_host.borrow().published_frame_geometry();
         let result = self.with_default_context_scope(|scope, runtime_ptr| {
+            let mut tap_release = None;
             for (index, (point, target, previous)) in changed_points.iter().enumerate() {
                 let Some(event_name_for_pointer) = pointer_event_name else {
                     break;
@@ -2806,6 +2817,17 @@ impl ScriptVm {
                     );
                     if input_document.contains(runtime(), pointer_handle) {
                         if event_name_for_pointer == "pointerup" {
+                            // A listener can release capture during pointerup. Remember
+                            // the target used for dispatch before entering script.
+                            if tap.is_some_and(|candidate| candidate.id == point.id) {
+                                tap_release = Some(TouchTapRelease {
+                                    position,
+                                    target: pointer_handle,
+                                    captured: runtime()
+                                        .active_pointer_capture_target(pointer_id)
+                                        .is_some(),
+                                });
+                            }
                             unsafe { &mut *runtime_ptr }
                                 .notify_input_user_activation(pointer_handle);
                         }
@@ -2873,15 +2895,13 @@ impl ScriptVm {
             }
             if event_name == "touchend"
                 && let Some(candidate) = tap.take()
-                && let Some((point, _, _)) =
-                    changed_points.iter().find(|(p, _, _)| p.id == candidate.id)
+                && let Some(release) = tap_release
             {
                 return dispatch_touch_tap_activation(
                     scope,
                     runtime_ptr,
                     candidate,
-                    point.x,
-                    point.y,
+                    release,
                     &mut completed_tap,
                 );
             }
@@ -2896,9 +2916,21 @@ impl ScriptVm {
         self.touch_tap = tap
             .filter(|candidate| {
                 self.active_touch_points.contains_key(&candidate.id)
-                    && touch_tap_is_live(&self._context_host.borrow(), *candidate)
+                    && touch_tap_document_is_live(&self._context_host.borrow(), *candidate)
             })
-            .map(TouchTapState::Pending)
+            .map(|mut candidate| {
+                // A move can replace the pointer boundary. Preserve the press
+                // parent without changing the contact used for Touch.target.
+                if event_name == "touchstart"
+                    && let BoundaryOrigin::RemovedChildOf(parent) = self
+                        ._context_host
+                        .borrow()
+                        .pointer_origin(touch_pointer_id(candidate.id))
+                {
+                    candidate.removed_from = Some(parent);
+                }
+                TouchTapState::Pending(candidate)
+            })
             .or(completed_tap);
         self.finish_input_event_dispatch_turn(result)
     }

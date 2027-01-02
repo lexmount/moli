@@ -1355,6 +1355,81 @@ fn hover_removal_and_reinsertion_reenters_the_leaf_without_out_on_the_parent() {
 }
 
 #[test]
+fn touch_compat_release_survives_removal_during_pointerdown() {
+    for canceled in [false, true] {
+        let mut vm = hover_removal_vm();
+        vm.eval(&format!(
+            "tap.onpointerdown = e => {{ if ({canceled}) e.preventDefault(); e.target.remove(); }};
+             document.onclick = e => events.push('click@' + e.target.id)"
+        ))
+        .unwrap();
+        for event in ["touchstart", "touchend"] {
+            vm.dispatch_touch_event_at_point(120.0, 20.0, event, false)
+                .unwrap();
+        }
+        assert_eq!(
+            vm.eval(
+                "events.filter(e => /^(pointerup|mousedown|mouseup|click)@/.test(e)).join(' ')"
+            )
+            .unwrap(),
+            if canceled {
+                "pointerup@right click@right"
+            } else {
+                "pointerup@right mousedown@right mouseup@right click@right"
+            }
+        );
+        assert!(matches!(
+            vm.touch_tap,
+            Some(crate::script_vm::TouchTapState::Clicked { count: 1, .. })
+        ));
+    }
+}
+
+#[test]
+fn touch_click_tracks_the_surviving_press_parent_across_a_move() {
+    for (after_removal, expected) in [
+        ("", "pointerup@right touchend@tap click@right"),
+        (
+            "document.body.append(contact)",
+            "pointerup@right touchend@tap click@right",
+        ),
+        (
+            "document.getElementById('right').append(contact)",
+            "pointerup@tap touchend@tap click@tap",
+        ),
+        ("e.preventDefault()", "pointerup@right touchend@tap"),
+    ] {
+        let mut vm = hover_removal_vm();
+        vm.eval(&format!(
+            r#"
+            const contact = document.getElementById('tap');
+            contact.addEventListener('touchstart', e => {{
+                contact.remove();
+                {after_removal};
+            }}, {{ passive: false }});
+            contact.addEventListener('touchend', e => events.push('touchend@' + e.changedTouches[0].target.id));
+            document.onclick = e => events.push('click@' + e.target.id);
+            "#
+        ))
+        .unwrap();
+        for (event, x) in [
+            ("touchstart", 120.0),
+            ("touchmove", 122.0),
+            ("touchend", 122.0),
+        ] {
+            vm.dispatch_touch_event_at_point(x, 20.0, event, false)
+                .unwrap();
+        }
+        assert_eq!(
+            vm.eval("events.filter(e => /^(pointerup|touchend|click)@/.test(e)).join(' ')")
+                .unwrap(),
+            expected,
+            "{after_removal}"
+        );
+    }
+}
+
+#[test]
 fn touch_compat_release_retargets_after_mousedown_removes_the_pressed_node() {
     for prevent_default in [false, true] {
         let mut vm = hover_removal_vm();
