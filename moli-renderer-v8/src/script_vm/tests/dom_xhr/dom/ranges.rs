@@ -733,3 +733,27 @@ fn range_extract_moves_whole_siblings_and_retains_partial_edges() {
         .unwrap();
     assert_eq!(result, "true|abc|xy|true|1");
 }
+
+#[test]
+fn contextual_fragment_observes_the_range_current_start_node() {
+    let mut vm = new_parsed_test_vm(
+        "https://dom.test/",
+        "<!doctype html><body><table></table><svg></svg>",
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const range = document.createRange();
+  range.selectNodeContents(document.querySelector('table'));
+  const rows = range.createContextualFragment('<tr><td>Cell</td></tr>');
+  range.selectNodeContents(document.querySelector('svg'));
+  const shape = range.createContextualFragment('<circle/>').firstChild;
+  return [rows.firstChild.tagName, rows.querySelector('td').tagName,
+          shape.namespaceURI, shape.localName].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "TBODY|TD|http://www.w3.org/2000/svg|circle");
+}
