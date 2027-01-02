@@ -110,14 +110,19 @@ pub(crate) fn construct_pointer_event<'s>(
 
     // Samples are trusted snapshots, never independently dispatched. Anchor
     // their monotonic host times to the same clock in the receiving realm.
-    let mut coalesced = Vec::with_capacity(samples.len());
-    let clock = if samples.len() > 0 {
+    // A direct move is a single hardware sample. Keep an explicit batch
+    // intact and never synthesize samples for boundary or button events.
+    let single = (samples.len() == 0 && matches!(event_type, "pointermove" | "pointerrawupdate"))
+        .then(|| (coordinates, std::time::Instant::now()));
+    let count = samples.len() + usize::from(single.is_some());
+    let mut coalesced = Vec::with_capacity(count);
+    let clock = if count > 0 {
         moli_webapi::performance::clock::current(scope)
     } else {
         None
     };
     let mut last_time = None;
-    for (point, sampled_at) in samples {
+    for (point, sampled_at) in samples.chain(single) {
         let init = MouseEventInit::from_native(
             scope,
             EventInit::default(),

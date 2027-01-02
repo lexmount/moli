@@ -1,5 +1,50 @@
 use super::*;
 
+#[tokio::test(flavor = "current_thread")]
+async fn direct_pointer_moves_expose_one_sample_in_the_captured_frame() {
+    use crate::runtime::RendererTouchPoint;
+    let mut vm = captured_child_vm(false, true).await;
+    vm.eval(
+        r#"
+        globalThis.samples = [];
+        const keys = ['type', 'target', 'pointerId', 'pointerType', 'isPrimary',
+                      'button', 'buttons', 'screenX', 'screenY', 'clientX', 'clientY',
+                      'movementX', 'movementY', 'pressure'];
+        for (const type of ['pointerdown', 'pointerrawupdate', 'pointermove', 'pointerup']) {
+            captureDocument.addEventListener(type, event => {
+                const list = event.getCoalescedEvents();
+                const valid = list.every((s, i) =>
+                    s !== event && s === event.getCoalescedEvents()[i] &&
+                    s.isTrusted && !s.bubbles && !s.cancelable && s.timeStamp <= event.timeStamp &&
+                    !s.getCoalescedEvents().length && keys.every(k => s[k] === event[k]));
+                samples.push(type + ':' + (valid ? list.length : 'invalid'));
+            }, {once: type === 'pointerrawupdate'});
+        }
+        'installed'
+    "#,
+    )
+    .unwrap();
+    dispatch(&mut vm, "mousedown", 160., 120., 1);
+    dispatch(&mut vm, "mousemove", 170., 112., 1);
+    dispatch(&mut vm, "mouseup", 170., 112., 0);
+    assert_eq!(
+        vm.eval("samples.splice(0).join(' ')").unwrap(),
+        "pointerdown:0 pointerrawupdate:1 pointermove:1 pointerup:0"
+    );
+    for (kind, x) in [
+        ("touchstart", 160.),
+        ("touchmove", 172.),
+        ("touchend", 172.),
+    ] {
+        vm.dispatch_touch_event_at_points(&[RendererTouchPoint { id: 0, x, y: 120. }], kind, false)
+            .unwrap();
+    }
+    assert_eq!(
+        vm.eval("samples.join(' ')").unwrap(),
+        "pointerdown:0 pointermove:1 pointerup:0"
+    );
+}
+
 async fn captured_child_vm(nested: bool, scaled: bool) -> StandaloneScriptVmHarness {
     let mut vm = new_storage_html_test_vm("https://captured-pointer-coordinates.test/");
     vm.set_layout_policy(moli_page_types::LayoutPolicy::Lazy);
