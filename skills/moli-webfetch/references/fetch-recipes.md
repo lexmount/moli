@@ -21,9 +21,9 @@
 | Process stable fields | `--dump json` | Returns response metadata plus rendered `html` or a raw `body_base64` |
 | Inspect exact DOM | `--dump html` | Useful when Markdown loses important structure |
 | Diagnose requests | `--dump json --trace-network` | Adds the `network` object |
-| Capture the viewport | `--layout --dump screenshot` | Writes PNG bytes to stdout |
-| Capture the full document | `--layout --dump screenshot_full` | Writes one full-page PNG to stdout |
-| Capture a paginated document | `--layout --dump pdf` | Writes PDF bytes to stdout |
+| Capture the viewport | `--lazy --dump screenshot` | Writes PNG bytes to stdout |
+| Capture the full document | `--lazy --dump screenshot_full` | Writes one full-page PNG to stdout |
+| Capture a paginated document | `--lazy --dump pdf` | Writes PDF bytes to stdout |
 
 When `--dump` is omitted, raw downloads are written byte-for-byte to stdout.
 With `--dump json`, their `html` and `title` fields are null and the exact body
@@ -170,17 +170,17 @@ Enable real on-demand layout for binary output and redirect stdout:
 
 ```bash
 moli fetch \
-  --layout \
+  --lazy \
   --dump screenshot \
   "https://example.com" > viewport.png
 
 moli fetch \
-  --layout \
+  --lazy \
   --dump screenshot_full \
   "https://example.com" > full-page.png
 
 moli fetch \
-  --layout \
+  --lazy \
   --dump pdf \
   "https://example.com" > page.pdf
 ```

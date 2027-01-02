@@ -22,7 +22,7 @@ interpretation.
 
 ```bash
 MOLI_SEARCH_PORT=19890          # choose an unused port for this run
-moli serve --host 127.0.0.1 --port "$MOLI_SEARCH_PORT" --layout --timeout 180 \
+moli serve --host 127.0.0.1 --port "$MOLI_SEARCH_PORT" --lazy \
   > moli-websearch-server.log 2>&1 &
 MOLI_SEARCH_PID=$!
 curl -fsS \
@@ -30,8 +30,7 @@ curl -fsS \
   "http://127.0.0.1:$MOLI_SEARCH_PORT/json/version"
 ```
 
-Wait for discovery before connecting. `serve --timeout` uses seconds;
-`fetch --timeout-ms` uses milliseconds. Layout supplies upload-widget geometry.
+Wait for discovery before connecting. `--lazy` supplies upload-widget geometry.
 Hidden file inputs can accept `setInputFiles`; camera controls may need a DOM
 `element.click()` when locator clicks fail. Broad `page.route` interception
 stalled the recorded client.

@@ -6,9 +6,9 @@
 
 ```bash
 moli serve
-moli serve --layout
-moli serve --layout --resource
-moli serve --host 127.0.0.1 --port 9333 --layout
+moli serve --lazy
+moli serve --lazy --resource
+moli serve --host 127.0.0.1 --port 9333 --lazy
 ```
 
 Defaults:
@@ -38,7 +38,7 @@ hard-coding a `/devtools/...` path.
 
 ## Runtime options
 
-- Add `--layout` for real geometry, coordinate input, screenshots, PDFs, and
+- Add `--lazy` for real geometry, coordinate input, screenshots, PDFs, and
   screencasts.
 - Add individual resource flags or `--resource` when visual/media assets must
   load.
@@ -48,26 +48,9 @@ hard-coding a `/devtools/...` path.
 - Add `--block-private-networks` or `--block-cidrs` for untrusted navigation.
 - Keep loopback binding unless remote clients genuinely require exposure.
 
-## Capture deadlines
-
-Set a deadline in the automation client for each screenshot, MHTML archive,
-or DOM snapshot. The page load deadline only bounds the wait for navigation.
-`moli serve --timeout` does not set a deadline for CDP commands.
-
-If a load handler blocks the renderer, `Page.captureScreenshot`,
-`Page.captureSnapshot`, and `DOMSnapshot.captureSnapshot` can stay pending.
-Report a capture timeout when the client deadline expires. Keep command IDs
-unique so a late reply cannot satisfy a retry.
-
-If you control the page, choose how to recover. `Runtime.terminateExecution`
-interrupts the running script and can allow pending captures to finish.
-`Target.closeTarget` discards the page. On detach, retire the session's
-outstanding requests without waiting for individual replies.
-
 ## Full-document screenshots
 
-With `--layout`, request an automatic full-document PNG by omitting `clip` and
-setting `captureBeyondViewport`:
+With `--lazy`, omit `clip` and set `captureBeyondViewport` for a full-document PNG.
 
 ```json
 {
@@ -93,8 +76,10 @@ setting `captureBeyondViewport`:
 3. Ensure the client attaches or connects remotely instead of launching a
    bundled browser.
 4. Remove Chrome-only launch flags and `executablePath` settings.
-5. Enable `--layout` when a failure involves real geometry or visual output.
+5. Enable `--lazy` when a failure involves real geometry or visual output.
 6. Enable only the resource families the page requires.
 7. Check the installed Moli version's `serve --help`.
 8. Treat an explicit unsupported protocol error as a capability boundary; do
    not mask it with a synthetic success.
+9. Set a client-side timeout for CDP captures because navigation timeouts
+   and `moli serve --timeout` do not cover them.

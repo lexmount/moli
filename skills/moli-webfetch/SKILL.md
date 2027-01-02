@@ -66,9 +66,9 @@ structure-first; enable layout only when the result needs pixels or pagination.
 6. For a visual or paginated result, enable layout and redirect binary stdout:
 
    ```bash
-   moli fetch --layout --dump screenshot "https://example.com" > viewport.png
-   moli fetch --layout --dump screenshot_full "https://example.com" > full-page.png
-   moli fetch --layout --dump pdf "https://example.com" > page.pdf
+   moli fetch --lazy --dump screenshot "https://example.com" > viewport.png
+   moli fetch --lazy --dump screenshot_full "https://example.com" > full-page.png
+   moli fetch --lazy --dump pdf "https://example.com" > page.pdf
    ```
 
 7. Fetch independent top-level URLs in parallel with one `moli fetch` per URL.
@@ -90,10 +90,8 @@ structure-first; enable layout only when the result needs pixels or pagination.
   the relevant snippets or fields.
 - Use `--eval` for a focused value or structured extraction from the live page
   without dumping the full DOM.
-- Use `screenshot` for a viewport PNG when appearance is evidence. It requires
-  `--layout`.
-- Use `screenshot_full` for one full-document PNG. It requires `--layout`.
-- Use `pdf` for a paginated PDF capture. It requires `--layout`.
+- Use `--lazy` with `screenshot` for a viewport PNG, `screenshot_full` for a
+  full-document PNG, or `pdf` for a paginated document.
 - Use `--with-frames` only when relevant content lives inside iframes.
 - Enable `--image` and `--font` when visual fidelity depends on them. Use
   `--resource` only when all optional image, font, audio, video, media, and
