@@ -1054,6 +1054,47 @@ fn computed_css_math_preserves_special_values_before_and_after_substitution() {
 }
 
 #[test]
+fn computed_hypot_preserves_subtraction_and_extreme_scale_ratios() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-hypot.test/",
+        r#"<!doctype html><div id="target" style="font-size: 16px"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const target = document.getElementById('target');
+  const computed = getComputedStyle(target);
+  target.style.left = 'calc(100px - hypot(-30px, -40px))';
+  if (computed.left !== '50px') return computed.left;
+  for (const one of ['1', 'sign(1em - 1px)', 'sibling-index()']) {
+    for (const [expression, expected] of [
+      ['10 - hypot(10 - hypot(3 * ONE, 4), 12)', -3],
+      ['hypot(3e24 * ONE, 4e24) / 1e24', 5],
+      ['hypot(3e-24 * ONE, 4e-24) / 1e-24', 5],
+      ['hypot(3e38 * ONE, 3e38) / 3e38', Math.SQRT2],
+      ['hypot(3 * ONE * pow(10, 200), 4 * pow(10, 200)) / pow(10, 200)', 5],
+      ['hypot(3 * ONE * pow(10, -200), 4 * pow(10, -200)) / pow(10, -200)', 5],
+      ['4 + hypot(NaN, infinity * ONE)', 0],
+    ]) {
+      const input = expression.replace('ONE', one);
+      target.style.scale = 'none';
+      target.style.scale = 'calc(' + input + ')';
+      const actual = computed.scale;
+      if (!(Math.abs(Number(actual) - expected) < 0.00001)) {
+        return input + ' returned ' + actual;
+      }
+    }
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("CSS hypot() should preserve the sign and range of the result");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn computed_sign_resolves_relative_lengths_before_folding() {
     let mut vm = new_parsed_test_vm(
         "https://css-relative-sign.test/",
