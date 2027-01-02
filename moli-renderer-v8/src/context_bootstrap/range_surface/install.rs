@@ -147,6 +147,9 @@ pub(in crate::context_bootstrap) fn install_range_template_bindings<'s>(
             DocumentRangePrototypeDeclaration::initialize_prototype_template(scope, prototype);
         }
         "Range" => {
+            super::RANGE_FIELDS
+                .install(scope, web_api_interfaces::Range::DESCRIPTOR, template)
+                .expect("live range fields");
             RangePrototypeDeclaration::initialize_prototype_template(scope, prototype);
         }
         "OpaqueRange" => {

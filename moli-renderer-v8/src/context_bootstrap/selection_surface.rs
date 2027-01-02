@@ -127,10 +127,9 @@ pub(super) fn install_selection_template_bindings<'s>(
     if interface_name != "Selection" {
         return;
     }
-    let instance = template.instance_template(scope);
-    assert!(
-        instance.set_internal_field_count(super::selection::SELECTION_WRAPPER_INTERNAL_FIELD_COUNT)
-    );
+    super::selection::SELECTION_RECORD
+        .install(scope, web_api_interfaces::Selection::DESCRIPTOR, template)
+        .expect("selection record field");
     let prototype = template.prototype_template(scope);
     SelectionPrototypeDeclaration::initialize_prototype_template(scope, prototype);
 }

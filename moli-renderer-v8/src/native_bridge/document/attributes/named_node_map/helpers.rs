@@ -1,7 +1,6 @@
 use super::super::attribute_node::{
     attr_metadata_from_native_attribute, native_attr_object_from_snapshot,
 };
-use super::cache::OWNER_ELEMENT_FIELD;
 use super::*;
 use crate::dom::native::Node;
 use crate::native_bridge::document::{
@@ -13,8 +12,8 @@ pub(super) fn named_node_map_element<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     map: v8::Local<'s, v8::Object>,
 ) -> Option<v8::Local<'s, v8::Object>> {
-    let map = moli_webapi_declare::web_api_object_target(scope, map)?;
-    let owner = map.get_internal_field(scope, OWNER_ELEMENT_FIELD)?;
+    // Callers pass a resolved method receiver or an interceptor's holder.
+    let owner = map.get_internal_field(scope, OWNER.offset(map)?)?;
     v8::Local::<v8::Object>::try_from(owner).ok()
 }
 

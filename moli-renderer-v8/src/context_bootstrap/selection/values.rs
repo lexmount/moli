@@ -15,8 +15,6 @@ use crate::util::{get_private_value, set_private_value};
 use crate::web_api_interfaces;
 use moli_webapi_declare::WebApiObject;
 
-const SELECTION_RECORD_INTERNAL_FIELD_INDEX: usize = 1;
-
 #[derive(WebApiObject)]
 #[webapi(interface = web_api_interfaces::Selection)]
 struct SelectionObjectDeclaration {
@@ -52,9 +50,8 @@ pub(in crate::context_bootstrap) fn selection_clear<'s>(
     selection: v8::Local<'s, v8::Object>,
 ) {
     let selection = world_wrappers::owner(scope, selection);
-    SelectionObjectDeclaration::empty()
-        .initialize(scope, selection)
-        .expect("Selection declaration should initialize object");
+    let empty = v8::null(scope);
+    set_selection_slot_value(scope, selection, SELECTION_RANGE_SLOT, empty.into());
     if let Some(handle) = ensure_selection_record_handle(scope, selection)
         && let Some(host_ptr) = context_host_ptr_from_global_bridge(scope)
     {
@@ -512,10 +509,8 @@ fn selection_record_handle<'s>(
     selection: v8::Local<'s, v8::Object>,
 ) -> Option<SelectionRecordHandle> {
     let selection = world_wrappers::owner(scope, selection);
-    if selection.internal_field_count() < SELECTION_WRAPPER_INTERNAL_FIELD_COUNT {
-        return None;
-    }
-    let value = selection.get_internal_field(scope, SELECTION_RECORD_INTERNAL_FIELD_INDEX)?;
+    let index = SELECTION_RECORD.offset(selection)?;
+    let value = selection.get_internal_field(scope, index)?;
     let value = v8::Local::<v8::BigInt>::try_from(value).ok()?;
     let (raw, lossless) = value.u64_value();
     lossless.then(|| SelectionRecordHandle::new(raw)).flatten()
@@ -526,16 +521,14 @@ fn ensure_selection_record_handle<'s>(
     selection: v8::Local<'s, v8::Object>,
 ) -> Option<SelectionRecordHandle> {
     let selection = world_wrappers::owner(scope, selection);
-    if selection.internal_field_count() < SELECTION_WRAPPER_INTERNAL_FIELD_COUNT {
-        return None;
-    }
+    let index = SELECTION_RECORD.offset(selection)?;
     if let Some(handle) = selection_record_handle(scope, selection) {
         return Some(handle);
     }
     let host_ptr = context_host_ptr_from_global_bridge(scope)?;
     let handle = unsafe { &mut *host_ptr }.create_selection_record()?;
     let value = v8::BigInt::new_from_u64(scope, handle.raw());
-    let _ = selection.set_internal_field(SELECTION_RECORD_INTERNAL_FIELD_INDEX, value.into());
+    assert!(selection.set_internal_field(index, value.into()));
     Some(handle)
 }
 

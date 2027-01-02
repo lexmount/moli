@@ -7,9 +7,11 @@ use crate::native_bridge::{NativeNodeReference, RangeBoundarySide, RangeRecordHa
 use crate::util::{get_private_object, set_private_value};
 use moli_v8_util::private_key;
 
-pub(in crate::context_bootstrap) const RANGE_RECORD_LIFETIME_INTERNAL_FIELD_INDEX: usize = 1;
-pub(in crate::context_bootstrap) const RANGE_RECORD_ID_INTERNAL_FIELD_INDEX: usize = 2;
-pub(in crate::context_bootstrap) const RANGE_WRAPPER_INTERNAL_FIELD_COUNT: usize = 3;
+use moli_webapi_declare::WebApiPayload;
+
+pub(in crate::context_bootstrap) const RANGE_FIELDS: WebApiPayload = WebApiPayload::new(2);
+const LIFETIME: usize = 0;
+const RECORD_ID: usize = 1;
 const RANGE_ATTRIBUTE_CONTAINER_SLOT: &str = "__moliRangeAttributeContainer";
 
 // Constructors may read storage before branding is complete. Isolated
@@ -77,7 +79,7 @@ fn new_range_for_document_in_current_context<'s>(
     let range = crate::web_api_interfaces::Range::DESCRIPTOR
         .new_instance(scope)
         .ok()?;
-    initialize_range_object(scope, range, document);
+    initialize_range_object(scope, range, document)?;
     Some(range)
 }
 
@@ -85,12 +87,33 @@ pub(in crate::context_bootstrap) fn initialize_range_object<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     range: v8::Local<'s, v8::Object>,
     document: v8::Local<'s, v8::Object>,
-) {
-    if range.internal_field_count() < RANGE_WRAPPER_INTERNAL_FIELD_COUNT {
-        return;
-    }
+) -> Option<()> {
+    let offset = RANGE_FIELDS.offset(range)?;
     let existing_handle = range_native_record_handle(scope, range);
-    initialize_native_range_record(scope, range, document, existing_handle);
+    let host_ptr = context_host_ptr_from_global_bridge(scope)?;
+    let document_handle = dom_handle_for_range_object(scope, host_ptr, document)?;
+    let handle = existing_handle
+        .and_then(|handle| {
+            unsafe { &mut *host_ptr }
+                .reset_range_record(handle, document_handle)
+                .then_some(handle)
+        })
+        .or_else(|| unsafe { &mut *host_ptr }.create_range_record(document_handle))?;
+    if existing_handle.is_some() {
+        let undefined = v8::undefined(scope);
+        set_private_value(
+            scope,
+            range,
+            RANGE_ATTRIBUTE_CONTAINER_SLOT,
+            undefined.into(),
+        );
+    }
+    let lifetime = v8::BigInt::new_from_u64(scope, handle.lifetime_token());
+    assert!(range.set_internal_field(offset + LIFETIME, lifetime.into()));
+    let id = v8::BigInt::new_from_u64(scope, handle.raw_id());
+    assert!(range.set_internal_field(offset + RECORD_ID, id.into()));
+    unsafe { &mut *host_ptr }.register_live_range_record(scope, range, handle);
+    Some(())
 }
 
 // InputEvent stores live copies and exposes fresh StaticRanges. Use intrinsic
@@ -251,69 +274,24 @@ pub(in crate::context_bootstrap) fn native_range_boundary_point<'s>(
     unsafe { &*host_ptr }.range_record_boundary_point(handle, side)
 }
 
-fn initialize_native_range_record<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    range: v8::Local<'s, v8::Object>,
-    document: v8::Local<'s, v8::Object>,
-    existing_handle: Option<RangeRecordHandle>,
-) {
-    let Some(host_ptr) = context_host_ptr_from_global_bridge(scope) else {
-        return;
-    };
-    let Some(document_handle) = dom_handle_for_range_object(scope, host_ptr, document) else {
-        return;
-    };
-    let handle = existing_handle
-        .and_then(|handle| {
-            unsafe { &mut *host_ptr }
-                .reset_range_record(handle, document_handle)
-                .then_some(handle)
-        })
-        .or_else(|| unsafe { &mut *host_ptr }.create_range_record(document_handle));
-    if let Some(handle) = handle {
-        if existing_handle.is_some() {
-            let undefined = v8::undefined(scope);
-            set_private_value(
-                scope,
-                range,
-                RANGE_ATTRIBUTE_CONTAINER_SLOT,
-                undefined.into(),
-            );
-        }
-        set_range_native_record_handle_storage(scope, range, handle);
-        unsafe { &mut *host_ptr }.register_live_range_record(scope, range, handle);
-    }
-}
-
 pub(in crate::context_bootstrap) fn range_native_record_handle<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     range: v8::Local<'s, v8::Object>,
 ) -> Option<RangeRecordHandle> {
     let range = range_backing_object(scope, range)?;
-    let lifetime_value =
-        range.get_internal_field(scope, RANGE_RECORD_LIFETIME_INTERNAL_FIELD_INDEX)?;
+    let offset = RANGE_FIELDS.offset(range)?;
+    let lifetime_value = range.get_internal_field(scope, offset + LIFETIME)?;
     let lifetime_big = v8::Local::<v8::BigInt>::try_from(lifetime_value).ok()?;
     let (lifetime_token, lifetime_lossless) = lifetime_big.u64_value();
     if !lifetime_lossless {
         return None;
     }
-    let id_value = range.get_internal_field(scope, RANGE_RECORD_ID_INTERNAL_FIELD_INDEX)?;
+    let id_value = range.get_internal_field(scope, offset + RECORD_ID)?;
     let id_big = v8::Local::<v8::BigInt>::try_from(id_value).ok()?;
     let (id, id_lossless) = id_big.u64_value();
     id_lossless
         .then(|| RangeRecordHandle::new(lifetime_token, id))
         .flatten()
-}
-
-fn set_range_native_record_handle_storage<'s>(
-    scope: &mut v8::PinScope<'s, '_>,
-    range: v8::Local<'s, v8::Object>,
-    handle: RangeRecordHandle,
-) {
-    let lifetime = v8::BigInt::new_from_u64(scope, handle.lifetime_token());
-    let _ = range.set_internal_field(RANGE_RECORD_LIFETIME_INTERNAL_FIELD_INDEX, lifetime.into());
-    let id = v8::BigInt::new_from_u64(scope, handle.raw_id());
-    let _ = range.set_internal_field(RANGE_RECORD_ID_INTERNAL_FIELD_INDEX, id.into());
 }
 
 fn native_range_boundary_container_object<'s>(
@@ -399,7 +377,9 @@ fn dom_handle_for_range_object<'s>(
     host_ptr: *mut PageScriptHost,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<DomHandle> {
-    let object = moli_webapi_declare::web_api_object_target(scope, object)?;
+    if !crate::web_api_interfaces::Node::is_instance(scope, object) {
+        return None;
+    }
     native_bridge::callback_value_dom_handle(scope, object.into()).or_else(|| {
         native_bridge::document::detached_native_handle_for_runtime(scope, host_ptr, object)
     })

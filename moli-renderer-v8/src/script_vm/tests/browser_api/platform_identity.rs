@@ -391,6 +391,8 @@ fn platform_wrappers_distinguish_native_node_handles_from_type_fields() {
         class SubHighlight extends Highlight {}
         const highlight = new SubHighlight(range);
         if (!(highlight instanceof SubHighlight && highlight.has(range))) throw new Error('subclass');
+        const selection = getSelection();
+        selection.removeAllRanges();
         globalThis.fields = [
             a, a.children, a.childNodes, b.children, b.childNodes,
             a.querySelectorAll('span'), a.getElementsByTagName('span'),
@@ -399,7 +401,7 @@ fn platform_wrappers_distinguish_native_node_handles_from_type_fields() {
             range, rect, xhr, new Event('work'), new Headers(), new Request('https://a.test/'),
             new Response('ok'), new URL('https://example.org/'), new DOMParser().parseFromString('<i></i>','text/html').querySelectorAll('i'),
             localStorage, new Highlight().values(), new DOMParser().parseFromString('<x/>','application/xml').documentElement,
-            globalThis, highlight, CSS.highlights
+            globalThis, highlight, CSS.highlights, selection
         ];
     })()"#).unwrap();
     vm.with_default_context_scope_and_checkpoint_for_test(|scope, _| {
@@ -440,10 +442,33 @@ fn platform_wrappers_distinguish_native_node_handles_from_type_fields() {
                 let host = target.get_internal_field(scope, 1).unwrap();
                 assert!(v8::Local::<v8::External>::try_from(host).is_ok());
             }
+            if name == "XMLHttpRequest" {
+                let state = v8::Local::<v8::Object>::try_from(id).unwrap();
+                let field = target.get_internal_field(scope, 1).unwrap();
+                let upload = v8::Local::<v8::Object>::try_from(field).unwrap();
+                assert_ne!(state, upload);
+                assert!(
+                    crate::web_api_interfaces::XMLHttpRequestUpload::is_instance(scope, upload)
+                );
+            }
+            if name == "Range" {
+                let lifetime = v8::Local::<v8::BigInt>::try_from(id).unwrap();
+                assert!(lifetime.u64_value().0 > 0);
+                let record = target.get_internal_field(scope, 1).unwrap();
+                assert!(v8::Local::<v8::BigInt>::try_from(record).is_ok());
+            }
+            if name == "Selection" {
+                assert!(v8::Local::<v8::BigInt>::try_from(id).is_ok());
+            }
+            if name == "NamedNodeMap" {
+                let owner = v8::Local::<v8::Object>::try_from(id).unwrap();
+                assert_eq!(owner, values.get_index(scope, 0).unwrap());
+            }
             let payload_width = match name {
+                "NamedNodeMap" | "Selection" => Some(1),
                 "NodeList" | "HTMLCollection" => Some(if matches!(index, 5 | 23) { 3 } else { 2 }),
                 "DOMRect" => Some(4),
-                "Storage" | "TreeWalker" | "NodeIterator" => Some(2),
+                "Storage" | "TreeWalker" | "NodeIterator" | "XMLHttpRequest" | "Range" => Some(2),
                 _ => None,
             };
             if let Some(width) = payload_width {

@@ -1,7 +1,4 @@
-use super::{
-    RANGE_WRAPPER_INTERNAL_FIELD_COUNT,
-    construction::{range_constructor_callback, static_range_constructor_callback},
-};
+use super::construction::{range_constructor_callback, static_range_constructor_callback};
 use crate::web_api_interfaces;
 use moli_webapi_declare::WebApiFunctionTemplate;
 
@@ -67,10 +64,7 @@ pub(in crate::context_bootstrap) fn build_range_constructor_template<'s>(
         v8::Local<'s, v8::FunctionTemplate>,
     ) -> moli_webapi_declare::WebApiConstructor<'s>,
 ) -> v8::Local<'s, v8::FunctionTemplate> {
-    let template = RangeConstructorTemplateDeclaration::build_with_constructor(scope, constructor);
-    let instance = template.instance_template(scope);
-    let _ = instance.set_internal_field_count(RANGE_WRAPPER_INTERNAL_FIELD_COUNT);
-    template
+    RangeConstructorTemplateDeclaration::build_with_constructor(scope, constructor)
 }
 
 pub(in crate::context_bootstrap) fn build_static_range_constructor_template<'s>(

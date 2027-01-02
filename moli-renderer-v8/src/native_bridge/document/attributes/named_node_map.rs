@@ -7,6 +7,8 @@ mod handlers;
 mod helpers;
 mod methods;
 
+const OWNER: moli_webapi_declare::WebApiPayload = moli_webapi_declare::WebApiPayload::new(1);
+
 pub(crate) use cache::live_named_node_map_wrapper;
 pub(in crate::native_bridge::document) use handlers::named_node_map_length_getter_callback;
 pub(in crate::native_bridge::document) use methods::{
@@ -83,12 +85,18 @@ pub(crate) fn install_named_node_map_template_bindings<'s>(
     if interface_name != "NamedNodeMap" {
         return;
     }
+    OWNER
+        .install(
+            scope,
+            web_api_interfaces::NamedNodeMap::DESCRIPTOR,
+            template,
+        )
+        .expect("NamedNodeMap owner field");
     NamedNodeMapPrototypeDeclaration::initialize_prototype_template(
         scope,
         template.prototype_template(scope),
     );
     let template = template.instance_template(scope);
-    assert!(template.set_internal_field_count(2));
     template.set_indexed_property_handler(
         v8::IndexedPropertyHandlerConfiguration::new()
             .getter(handlers::named_node_map_indexed_getter)

@@ -5,7 +5,8 @@ mod dispatch;
 mod text;
 mod values;
 
-pub(super) const SELECTION_WRAPPER_INTERNAL_FIELD_COUNT: usize = 2;
+pub(super) const SELECTION_RECORD: moli_webapi_declare::WebApiPayload =
+    moli_webapi_declare::WebApiPayload::new(1);
 
 pub(super) use composed::selection_composed_boundary_order;
 pub(super) use dispatch::{boundary_order, selection_dispatch_change};

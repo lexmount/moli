@@ -2,7 +2,6 @@ use super::*;
 use crate::util::{get_private_value, set_private_value};
 
 const NAMED_NODE_MAP_CACHE_SLOT: &str = "__moliNamedNodeMapCache";
-pub(super) const OWNER_ELEMENT_FIELD: usize = 1;
 
 fn live_named_node_map_cache<'s>(
     scope: &mut v8::PinScope<'s, '_>,
@@ -43,7 +42,10 @@ pub(crate) fn live_named_node_map_wrapper<'s>(
         .expect("failed to instantiate NamedNodeMap wrapper");
     // Named and indexed getters resolve attributes from the owner on demand.
     assert!(
-        wrapper.set_internal_field(OWNER_ELEMENT_FIELD, element.into()),
+        wrapper.set_internal_field(
+            OWNER.offset(wrapper).expect("NamedNodeMap owner field"),
+            element.into()
+        ),
         "NamedNodeMap wrapper must expose its owner element field"
     );
     set_live_named_node_map_cache(scope, element, wrapper);
