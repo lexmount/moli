@@ -1155,3 +1155,29 @@ fn canvas_saved_styles_keep_pattern_identity_and_clear_on_resize() {
         r##"[true,"#ff0000","hanging","16px serif",[2,4],0.5,"#000000",1]"##
     );
 }
+
+#[test]
+fn round_rect_negative_dimensions_reorient_asymmetric_corners() {
+    let mut vm = new_parsed_test_vm("https://canvas.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const canvas = document.createElement('canvas');
+  canvas.width = 4;
+  canvas.height = 2;
+  const ctx = canvas.getContext('2d');
+  const pixel = x => Array.from(ctx.getImageData(x, 0, 1, 1).data);
+
+  const path = new Path2D();
+  path.roundRect(20, 0, -20, 20, [8, 0, 0, 0]);
+  const inside = (x, y) => ctx.isPointInPath(path, x, y);
+  let error;
+  try { path.roundRect(30, 0, 2, 2, -1); } catch (e) { error = e.name; }
+  return [inside(1, 1), inside(19, 1), inside(10, 10), error, !inside(31, 1)].join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true|false|true|RangeError|true");
+}
