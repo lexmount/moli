@@ -1012,6 +1012,48 @@ fn computed_animation_and_transition_lists_follow_the_cascade_and_timeline() {
 }
 
 #[test]
+fn computed_css_math_preserves_special_values_before_and_after_substitution() {
+    let mut vm = new_parsed_test_vm(
+        "https://css-math-special.test/",
+        r#"<!doctype html><div id="target" style="font-size: 16px"></div>"#,
+    );
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const target = document.getElementById('target');
+  const computed = getComputedStyle(target);
+  function scale(expression) {
+    target.style.scale = 'none';
+    target.style.scale = 'calc(' + expression + ')';
+    if (target.style.scale === 'none') throw new Error(expression);
+    return computed.scale;
+  }
+  const positive = scale('infinity');
+  const negative = scale('-infinity');
+  for (const one of ['1', 'sign(1em - 1px)', 'sibling-index()']) {
+    for (const [expression, expected] of [
+      ['log(5, ONE)', '0'], ['4 + log(2, ONE - 1)', '0'],
+      ['1 / log(ONE, 0.5)', positive], ['log(2 * ONE, 0.5)', '-1'],
+      ['pow(ONE, infinity)', '0'], ['pow(NaN, ONE - 1)', '0'],
+      ['round(infinity * ONE, NaN)', '0'], ['round(up, NaN, infinity * ONE)', '0'],
+      ['1 / round(-2 * ONE, infinity)', negative],
+      ['round(up, 2 * ONE, infinity)', positive], ['round(5 * ONE, -2)', '6']
+    ]) {
+      const input = expression.replace('ONE', one);
+      const actual = scale(input);
+      if (actual !== expected) return input + ' returned ' + actual;
+    }
+  }
+  return 'ok';
+})()
+"#,
+        )
+        .expect("CSS math should handle non-finite arguments in computed styles");
+    assert_eq!(result, "ok");
+}
+
+#[test]
 fn computed_sign_resolves_relative_lengths_before_folding() {
     let mut vm = new_parsed_test_vm(
         "https://css-relative-sign.test/",
