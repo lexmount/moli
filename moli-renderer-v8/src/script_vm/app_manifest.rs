@@ -169,9 +169,9 @@ impl PageScriptHost {
         dom_host: &DomHost,
         effects: &DomMutationEffects,
     ) {
-        if app_manifest_link_changed(dom_host, effects) {
-            self.advance_app_manifest_link_change_epoch();
-        }
+        self.advance_app_manifest_link_change_epoch_if(|| {
+            app_manifest_link_changed(dom_host, effects)
+        });
     }
 }
 
@@ -309,6 +309,24 @@ mod tests {
             .expect("restored manifest link should remain discoverable");
         assert_eq!(after_url, before_url);
         assert_ne!(after_identity, before_identity);
+    }
+
+    #[test]
+    fn first_manifest_lookup_reads_the_live_link_without_prior_change_tracking() {
+        let mut vm = new_test_vm();
+        install_manifest_link(&mut vm);
+        vm.eval("document.getElementById('app-manifest').href = '/selected.webmanifest'")
+            .expect("manifest href mutation should evaluate");
+        vm._context_host
+            .borrow()
+            .advance_app_manifest_link_change_epoch_if(|| {
+                panic!("no manifest identity has been issued yet")
+            });
+
+        let (_, url, _) = vm
+            .app_manifest_link()
+            .expect("the first lookup should see the current link");
+        assert_eq!(url.path(), "/selected.webmanifest");
     }
 
     #[test]
