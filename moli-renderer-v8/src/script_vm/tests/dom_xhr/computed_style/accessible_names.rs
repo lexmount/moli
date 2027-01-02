@@ -220,3 +220,31 @@ fn generated_text_omits_suppressed_and_invisible_pseudos() {
         .unwrap();
     check_name(&vm, "target", "Show more details");
 }
+
+#[test]
+fn custom_controls_use_explicit_and_implicit_labels_after_upgrade() {
+    let mut vm = new_parsed_test_vm(
+        "https://custom-labels.test/",
+        r#"<!doctype html>
+        <label for=one>First</label><x-control id=one role=checkbox></x-control>
+        <label>Second <x-control id=two role=checkbox></x-control></label>
+        <label for=plain>Ignore</label><x-plain id=plain role=checkbox></x-plain>"#,
+    );
+    check_name(&vm, "one", "");
+    vm.eval(
+        r#"
+        customElements.define("x-control", class extends HTMLElement {
+            static formAssociated = true;
+        });
+        customElements.define("x-plain", class extends HTMLElement {});
+    "#,
+    )
+    .unwrap();
+    check_name(&vm, "one", "First");
+    check_name(&vm, "two", "Second");
+    check_name(&vm, "plain", "");
+    vm.eval("document.querySelector('label').htmlFor = 'two'")
+        .unwrap();
+    check_name(&vm, "one", "");
+    check_name(&vm, "two", "First Second");
+}

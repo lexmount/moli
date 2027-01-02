@@ -335,7 +335,11 @@ fn ax_native_element_name(
     element: &Element,
     visited: &mut HashSet<NodeId>,
 ) -> Result<Option<String>, AxUnavailable> {
-    let labels = document.labels_for_control(node_id, |_, element| element.is_builtin_labelable());
+    let labels = document.labels_for_control(node_id, |id, element| {
+        element.is_builtin_labelable()
+            || (element.local_name().contains('-')
+                && (projection.is_form_associated_custom_element)(id))
+    });
     if !labels.is_empty() {
         let mut parts = Vec::new();
         for label_id in labels {
