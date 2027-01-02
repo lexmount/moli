@@ -528,6 +528,42 @@ fn typed_values_keep_channel_and_numeric_identity_across_realms() {
 }
 
 #[test]
+fn collection_payloads_do_not_confuse_live_and_snapshot_ids() {
+    let mut vm = receiver_test_vm();
+    vm.eval(r#"(() => {
+        const {child, check, assert} = receiverChecks;
+        for (const realm of [window, child]) {
+          const other = realm === window ? child : window;
+          const root = other.document.createElement('div');
+          root.innerHTML = '<i></i>'.repeat(1002);
+          const first = root.firstChild, last = root.lastChild;
+          const live = root.childNodes, elements = root.children;
+          const snapshot = root.querySelectorAll('i');
+          const small = root.querySelectorAll(':first-child');
+          const parsed = new other.DOMParser().parseFromString('<i></i><i></i>', 'text/html').querySelectorAll('i');
+          const list = realm.NodeList.prototype;
+          const length = Object.getOwnPropertyDescriptor(list, 'length').get;
+          const count = Object.getOwnPropertyDescriptor(realm.HTMLCollection.prototype, 'length').get;
+          check(realm, live, length);
+          check(realm, snapshot, list.item);
+          check(realm, elements, count);
+          Object.setPrototypeOf(live, null);
+          Object.setPrototypeOf(elements, list);
+          root.removeChild(first);
+          root.removeChild(last);
+          assert(length.call(live) === 1000 && count.call(elements) === 1000, 'live length');
+          assert(length.call(snapshot) === 1002 && length.call(small) === 1, 'snapshot length');
+          assert(list.item.call(snapshot, 1001) === last && snapshot[0] === first, 'slice identity');
+          assert(list.item.call(small, 0) === first && length.call(parsed) === 2, 'small and parsed snapshots');
+          assert(list.item.call(live, 0) === root.firstChild, 'live identity');
+          try { length.call(elements); throw Error('collection sibling accepted'); }
+          catch (e) { assert(e instanceof realm.TypeError, 'collection type'); }
+        }
+    })()"#).unwrap();
+    finish_receiver_checks(&mut vm);
+}
+
+#[test]
 fn traversal_methods_use_the_receivers_page_and_state_id() {
     let mut vm = receiver_test_vm();
     vm.eval(r#"(() => {

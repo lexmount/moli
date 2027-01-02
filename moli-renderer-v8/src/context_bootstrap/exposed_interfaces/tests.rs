@@ -592,6 +592,12 @@ fn canonical_layouts_do_not_force_lazy_descendant_construction() {
         ("Storage", 2),
         ("TreeWalker", 2),
         ("NodeIterator", 2),
+        ("NodeList", 3),
+        ("HTMLCollection", 3),
+        ("HTMLOptionsCollection", 2),
+        ("HTMLFormControlsCollection", 2),
+        ("HTMLAllCollection", 2),
+        ("RadioNodeList", 2),
     ] {
         let id = registry.id_by_name(name).unwrap();
         let template = registry.get_or_build_template(scope, id).unwrap();
