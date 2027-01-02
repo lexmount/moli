@@ -37,6 +37,7 @@ pub trait AccessibilityStyleSource {
 pub struct AccessibilityInput<'a> {
     pub(super) styles: &'a mut dyn AccessibilityStyleSource,
     pub(super) frame_state: AccessibilityFrameState,
+    pub(super) is_form_associated_custom_element: &'a dyn Fn(NodeId) -> bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -53,6 +54,16 @@ impl<'a> AccessibilityInput<'a> {
         Self {
             styles,
             frame_state,
+            is_form_associated_custom_element: &|_| false,
         }
+    }
+
+    /// Custom element definitions are owned by the renderer's document registry.
+    pub fn with_form_associated_custom_elements(
+        mut self,
+        matches: &'a dyn Fn(NodeId) -> bool,
+    ) -> Self {
+        self.is_form_associated_custom_element = matches;
+        self
     }
 }

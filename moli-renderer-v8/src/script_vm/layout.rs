@@ -43,8 +43,11 @@ impl PageScriptHost {
             document = self.dom_host().owner_document_handle(owner)?;
         }
         let mut observation = crate::native_bridge::element::StyleObservation::new(self);
+        let is_form_associated =
+            |id| crate::custom_elements::is_form_associated_custom_element_handle(self, id);
         let mut input =
-            moli_dom::accessibility::AccessibilityInput::new(&mut observation, frame_state);
+            moli_dom::accessibility::AccessibilityInput::new(&mut observation, frame_state)
+                .with_form_associated_custom_elements(&is_form_associated);
         read(self.dom_host(), &mut input)
     }
 }
