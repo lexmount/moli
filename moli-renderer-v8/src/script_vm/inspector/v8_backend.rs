@@ -14,7 +14,6 @@ mod page_targets;
 
 use page_targets::RendererInspectorPageTargets;
 
-use crate::common_runtime::PageExecutionStop;
 #[cfg(feature = "devtools")]
 use crate::devtools::ingress::io::RendererInspectorIoCommand;
 use crate::devtools::ingress::io::RendererInspectorIoIngress;
@@ -90,7 +89,7 @@ pub(super) struct RendererInspectorSessionExecutorRegistration {
 }
 
 struct RendererInspectorSessionExecutorLocal {
-    execution_stop: Rc<PageExecutionStop>,
+    execution_stop: Rc<Cell<bool>>,
     isolate: UnsafeCell<v8::UnsafeRawIsolatePtr>,
     #[cfg(feature = "devtools")]
     native_inspector: Weak<OnceCell<v8::inspector::V8Inspector>>,
@@ -830,9 +829,6 @@ fn create_inspector_context<'s>(
 ) -> ReportedExecutionContext {
     if let Some(route_id) = route_id {
         let previous = context.set_slot(Rc::new(route_id));
-        if let Some(executor) = interrupt::session_executor(route_id) {
-            context.set_slot(Rc::clone(&executor.execution_stop));
-        }
         assert!(
             previous.is_none_or(|previous| *previous == route_id),
             "an Inspector context must retain its Page executor"
@@ -1224,6 +1220,15 @@ impl RendererInspectorIsolateBackend {
 }
 
 impl RendererInspectorIsolateBackendHandle {
+    pub(in crate::script_vm) fn page_execution_stop(&self) -> Rc<Cell<bool>> {
+        let executor = self
+            .endpoint
+            .session_executor
+            .as_ref()
+            .expect("a live Page has an executor");
+        Rc::clone(&executor.execution_stop)
+    }
+
     pub(crate) fn page_close_requested(&self) -> bool {
         self.endpoint.target.page_close_requested()
     }

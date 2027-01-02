@@ -66,7 +66,7 @@ pub(super) fn unregister_session_executor(route_id: RendererInspectorSessionExec
     });
 }
 
-pub(super) fn session_executor(
+fn session_executor(
     route_id: RendererInspectorSessionExecutorRouteId,
 ) -> Option<Rc<RendererInspectorSessionExecutorLocal>> {
     INSPECTOR_SESSION_EXECUTORS
@@ -109,9 +109,16 @@ pub(super) unsafe extern "C" fn dispatch_inspector_interrupt(
 struct InspectorPageCloseTermination;
 
 pub(crate) fn page_close_termination_active(context: v8::Local<'_, v8::Context>) -> bool {
+    if let Some(binding) = crate::common_runtime::CommonRuntimeBinding::installed(context) {
+        return binding.should_stop();
+    }
+    // Inspector-only contexts have just a route. Once its executor is gone,
+    // a retained context must still be treated as stopped.
     context
-        .get_slot::<super::PageExecutionStop>()
-        .is_some_and(|stop| stop.0.get())
+        .get_slot::<RendererInspectorSessionExecutorRouteId>()
+        .is_some_and(|route| {
+            session_executor(*route).is_none_or(|executor| executor.execution_stop.get())
+        })
 }
 
 fn terminate_entered_page_for_close(
@@ -129,7 +136,7 @@ fn terminate_entered_page_for_close(
             .is_some_and(|entered| *entered == executor.route_id)
     };
     if owns_entry {
-        executor.execution_stop.0.set(true);
+        executor.execution_stop.set(true);
         isolate.set_slot(InspectorPageCloseTermination);
         isolate.terminate_execution();
     }

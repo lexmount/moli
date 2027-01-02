@@ -16,7 +16,7 @@ pub(crate) use callback_registry::CallbackRegistry;
 pub(crate) use inspector_values::opaque_platform_object;
 
 use std::{
-    cell::{Cell, OnceCell, RefCell},
+    cell::{Cell, RefCell},
     rc::{Rc, Weak},
     sync::{
         Arc,
@@ -73,10 +73,6 @@ impl CommonRuntimeState {
     }
 }
 
-/// Retained contexts share just the stop bit, without keeping the Page alive.
-#[derive(Default)]
-pub(crate) struct PageExecutionStop(pub(crate) Cell<bool>);
-
 pub(crate) struct CommonRuntimeBinding {
     common: Weak<CommonRuntimeState>,
     owner: RuntimeOwner,
@@ -90,7 +86,7 @@ enum RuntimeOwner {
     Window {
         host_ptr: *mut PageScriptHost,
         lifecycle: Weak<Cell<ContextHostLifecycle>>,
-        stop: OnceCell<Rc<PageExecutionStop>>,
+        page_stop: Rc<Cell<bool>>,
     },
     Worker {
         state: Weak<RefCell<WorkerGlobalState>>,
@@ -110,12 +106,14 @@ impl CommonRuntimeBinding {
         common: &Rc<CommonRuntimeState>,
         host_ptr: *mut PageScriptHost,
         lifecycle: &Rc<Cell<ContextHostLifecycle>>,
+        page_stop: Rc<Cell<bool>>,
     ) {
         if let Some(existing) = Self::installed(context) {
             let same_window = matches!(
                 &existing.owner,
-                RuntimeOwner::Window { host_ptr: ptr, lifecycle: current, .. }
+                RuntimeOwner::Window { host_ptr: ptr, lifecycle: current, page_stop: stop }
                     if *ptr == host_ptr && Weak::ptr_eq(current, &Rc::downgrade(lifecycle))
+                        && Rc::ptr_eq(stop, &page_stop)
             );
             assert!(
                 same_window && Weak::ptr_eq(&existing.common, &Rc::downgrade(common)),
@@ -129,7 +127,7 @@ impl CommonRuntimeBinding {
             owner: RuntimeOwner::Window {
                 host_ptr,
                 lifecycle: Rc::downgrade(lifecycle),
-                stop: OnceCell::new(),
+                page_stop,
             },
         }
         .install(context);
@@ -216,13 +214,7 @@ impl CommonRuntimeBinding {
         &self,
         scope: &mut v8::PinScope<'_, '_>,
     ) -> Option<RuntimeExecutionContext> {
-        self.execution_context_in(scope.get_current_context())
-    }
-
-    fn execution_context_in(
-        &self,
-        context: v8::Local<'_, v8::Context>,
-    ) -> Option<RuntimeExecutionContext> {
+        let context = scope.get_current_context();
         let installed = context.get_slot::<InstalledBinding>()?;
         if !std::ptr::eq(self, installed.0.as_ref()) || self.common.strong_count() == 0 {
             return None;
@@ -237,23 +229,13 @@ impl CommonRuntimeBinding {
         &self,
         scope: &mut v8::PinScope<'_, '_>,
     ) -> Option<RuntimeExecutionContext> {
-        let context = scope.get_current_context();
-        let owner = self.execution_context_in(context)?;
-        (!self.should_stop(context)).then_some(owner)
+        let owner = self.execution_context(scope)?;
+        (!self.should_stop()).then_some(owner)
     }
 
-    fn should_stop(&self, context: v8::Local<'_, v8::Context>) -> bool {
+    pub(crate) fn should_stop(&self) -> bool {
         match &self.owner {
-            RuntimeOwner::Window { stop, .. } => {
-                // The first native call can precede Inspector registration.
-                // Cache only a hit. A Context cannot change Pages.
-                if let Some(signal) = stop.get() {
-                    return signal.0.get();
-                }
-                context
-                    .get_slot()
-                    .is_some_and(|signal| stop.get_or_init(|| signal).0.get())
-            }
+            RuntimeOwner::Window { page_stop, .. } => page_stop.get(),
             RuntimeOwner::Worker {
                 termination_requested,
                 ..
@@ -274,7 +256,7 @@ impl CommonRuntimeBinding {
         moli_v8_util::js::install_termination_check_with_context(context, move |_, context| {
             owner.upgrade().is_none_or(|installed| {
                 let binding = &installed.0;
-                binding.should_stop(context)
+                binding.should_stop()
                     || binding.common.strong_count() == 0
                     || binding.live_owner(context).is_none()
             })
@@ -334,12 +316,19 @@ mod tests {
         let other_common = Rc::new(CommonRuntimeState::default());
         let lifecycle = Rc::new(Cell::new(ContextHostLifecycle::Active));
         let other_lifecycle = Rc::new(Cell::new(ContextHostLifecycle::Active));
-        // This test exercises component ownership and Context identity only.
-        // The opaque host address is never dereferenced by a host API.
+        // Owner checks never dereference this opaque address.
         let host = std::ptr::NonNull::<PageScriptHost>::dangling().as_ptr();
-        CommonRuntimeBinding::install_window(first, &common, host, &lifecycle);
-        CommonRuntimeBinding::install_window(second, &common, host, &lifecycle);
-        CommonRuntimeBinding::install_window(other, &other_common, host, &other_lifecycle);
+        let stop = Rc::new(Cell::new(false));
+        CommonRuntimeBinding::install_window(first, &common, host, &lifecycle, Rc::clone(&stop));
+        CommonRuntimeBinding::install_window(second, &common, host, &lifecycle, Rc::clone(&stop));
+        let peer_stop = Rc::default();
+        CommonRuntimeBinding::install_window(
+            other,
+            &other_common,
+            host,
+            &other_lifecycle,
+            peer_stop,
+        );
         let first_binding = {
             let scope = &mut v8::ContextScope::new(scope, first);
             let (binding, owner) = CommonRuntimeBinding::from_scope(scope).unwrap();
@@ -366,9 +355,13 @@ mod tests {
             assert!(binding.runtime().is_some());
             assert!(binding.callback_execution_context(scope).is_none());
             assert!(moli_v8_util::js::is_stopping(scope));
+            stop.set(true);
+            assert!(binding.should_stop());
+            assert!(first_binding.should_stop());
         }
         {
             let scope = &mut v8::ContextScope::new(scope, other);
+            assert!(!moli_v8_util::js::is_stopping(scope));
             let (binding, _) = CommonRuntimeBinding::from_scope(scope).unwrap();
             assert!(!Rc::ptr_eq(&binding.runtime().unwrap(), &common));
             assert!(Rc::ptr_eq(
@@ -383,8 +376,12 @@ mod tests {
             assert!(binding.callback_execution_context(scope).is_none());
             assert!(moli_v8_util::js::is_stopping(scope));
         }
-        drop(common);
+        // A stopped Window can still have a live host, even without Inspector.
         let scope = &mut v8::ContextScope::new(scope, first);
+        assert_eq!(first_binding.window_host_ptr(), Some(host));
+        assert!(first_binding.callback_execution_context(scope).is_none());
+        moli_v8_util::js::invoke_native(scope, |_| panic!("entered a stopped Window"));
+        drop(common);
         assert!(CommonRuntimeBinding::from_scope(scope).is_none());
         assert!(first_binding.runtime().is_none());
         assert!(first_binding.callback_execution_context(scope).is_none());
@@ -402,9 +399,10 @@ mod tests {
         let common = Rc::new(CommonRuntimeState::default());
         let host = std::ptr::NonNull::<PageScriptHost>::dangling().as_ptr();
         let lifecycle = Rc::new(Cell::new(ContextHostLifecycle::Active));
-        CommonRuntimeBinding::install_window(context, &common, host, &lifecycle);
+        let stop = Rc::default();
+        CommonRuntimeBinding::install_window(context, &common, host, &lifecycle, Rc::clone(&stop));
         let replacement = Rc::new(Cell::new(ContextHostLifecycle::Active));
-        CommonRuntimeBinding::install_window(context, &common, host, &replacement);
+        CommonRuntimeBinding::install_window(context, &common, host, &replacement, stop);
     }
 
     #[test]
@@ -418,7 +416,7 @@ mod tests {
         let lifecycle = Rc::new(Cell::new(ContextHostLifecycle::Active));
         // Owner lookup must not dereference this opaque test address.
         let host = std::ptr::NonNull::<PageScriptHost>::dangling().as_ptr();
-        CommonRuntimeBinding::install_window(context, &common, host, &lifecycle);
+        CommonRuntimeBinding::install_window(context, &common, host, &lifecycle, Rc::default());
         let scope = &mut v8::ContextScope::new(scope, context);
         let source = v8::String::new(
             scope,
@@ -445,20 +443,6 @@ mod tests {
             assert!(scope.has_caught());
             assert!(scope.exception().unwrap().strict_equals(original.into()));
         }
-
-        // This Window was used before Inspector registration. Its host can
-        // also outlive the Page's permission to run code.
-        assert!(!moli_v8_util::js::is_stopping(scope));
-        let stop = Rc::new(PageExecutionStop::default());
-        context.set_slot(Rc::clone(&stop));
-        let binding = CommonRuntimeBinding::installed(context).unwrap();
-        assert!(binding.callback_execution_context(scope).is_some());
-        stop.0.set(true);
-        assert!(moli_v8_util::js::is_stopping(scope));
-        moli_v8_util::js::invoke_native(scope, |_| panic!("entered a stopped Window"));
-        assert!(binding.callback_execution_context(scope).is_none());
-        assert_eq!(binding.window_host_ptr(), Some(host));
-
         lifecycle.set(ContextHostLifecycle::Destroyed);
         assert!(crate::util::context_host_ptr_from_global_bridge(scope).is_none());
     }

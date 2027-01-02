@@ -967,6 +967,8 @@ pub(crate) struct PageScriptHost {
     )>,
     page_context_resources_closed: bool,
     context_host_lifecycle: Rc<Cell<crate::util::ContextHostLifecycle>>,
+    /// Shared across all Documents of this Page, including retained Windows.
+    pub(crate) page_stop: Rc<Cell<bool>>,
     deferred_context_host_release_queue: crate::script_vm::RendererDeferredContextHostReleaseQueue,
     page_default_context: Option<v8::Weak<v8::Context>>,
     pub(crate) common: Rc<crate::common_runtime::CommonRuntimeState>,
