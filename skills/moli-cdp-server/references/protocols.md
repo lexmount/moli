@@ -81,5 +81,3 @@ With `--lazy`, omit `clip` and set `captureBeyondViewport` for a full-document P
 7. Check the installed Moli version's `serve --help`.
 8. Treat an explicit unsupported protocol error as a capability boundary; do
    not mask it with a synthetic success.
-9. Set a client-side timeout for CDP captures because navigation timeouts
-   and `moli serve --timeout` do not cover them.

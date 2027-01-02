@@ -523,9 +523,6 @@ pub struct ServeArgs {
     #[arg(short, long, default_value_t = 9222)]
     pub port: u16,
 
-    #[arg(short, long, default_value_t = 10)]
-    pub timeout: u32,
-
     /// Allow browser requests from these origins (comma-separated, repeatable).
     /// Requests without Origin and same-origin requests are allowed by default;
     /// other origins are rejected. '*' allows all origins.
@@ -1044,7 +1041,7 @@ mod tests {
     }
 
     #[test]
-    fn timeout_help_uses_milliseconds_only_for_fetch() {
+    fn only_fetch_advertises_a_readiness_timeout() {
         let fetch_help = Cli::try_parse_from(["moli", "fetch", "--help"])
             .unwrap_err()
             .to_string();
@@ -1055,8 +1052,7 @@ mod tests {
         let serve_help = Cli::try_parse_from(["moli", "serve", "--help"])
             .unwrap_err()
             .to_string();
-        assert!(serve_help.contains("-t, --timeout <TIMEOUT>"));
-        assert!(!serve_help.contains("--timeout-ms"));
+        assert!(!serve_help.contains("--timeout"));
     }
 
     #[test]
@@ -1289,17 +1285,8 @@ mod tests {
 
     #[test]
     fn serve_short_flags_match_their_long_spelling() {
-        let long = Cli::parse_from([
-            "moli",
-            "serve",
-            "--port",
-            "9333",
-            "--timeout",
-            "30",
-            "--layout",
-            "--resource",
-        ]);
-        let short = Cli::parse_from(["moli", "serve", "-p", "9333", "-t", "30", "-l", "-r"]);
+        let long = Cli::parse_from(["moli", "serve", "--port", "9333", "--lazy", "--resource"]);
+        let short = Cli::parse_from(["moli", "serve", "-p", "9333", "-l", "-r"]);
 
         assert_eq!(long, short);
     }

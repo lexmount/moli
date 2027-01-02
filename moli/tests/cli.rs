@@ -867,7 +867,6 @@ fn infers_serve_mode_when_called_without_args() {
             enable_automation: false,
             host: "127.0.0.1".to_owned(),
             port: 9222,
-            timeout: 10,
             remote_allow_origins: Vec::new(),
             screencast_interval: None,
             common: CommonArgs::default(),
@@ -884,8 +883,6 @@ fn parses_serve_flags_with_explicit_command() {
         "0.0.0.0",
         "--port",
         "9333",
-        "--timeout",
-        "42",
         "--enable-automation",
     ]))
     .unwrap();
@@ -900,12 +897,23 @@ fn parses_serve_flags_with_explicit_command() {
             enable_automation: true,
             host: "0.0.0.0".to_owned(),
             port: 9333,
-            timeout: 42,
             remote_allow_origins: Vec::new(),
             screencast_interval: None,
             common: CommonArgs::default(),
         }))
     );
+}
+
+#[test]
+fn serve_rejects_removed_timeout_flags() {
+    for flag in ["--timeout", "-t"] {
+        let error = Cli::try_parse_from(["moli", "serve", flag, "42"]).unwrap_err();
+        assert_eq!(
+            error.kind(),
+            clap::error::ErrorKind::UnknownArgument,
+            "{flag}"
+        );
+    }
 }
 
 #[cfg(unix)]

@@ -50,7 +50,7 @@ GROUPS = (
 
 @asynccontextmanager
 async def page(binary, chrome, *, logs=None):
-    flags = () if chrome else ("--lazy", "--timeout", "60")
+    flags = () if chrome else ("--lazy",)
     handle = start_target_serve(
         "chrome-cdp" if chrome else "moli", binary, 30, extra_args=flags
     )

@@ -73,7 +73,7 @@ LOAD = """(kind => {
 
 @asynccontextmanager
 async def page(binary, layout):
-    server = start_target_serve("moli", binary, 30, extra_args=("--" + layout, "--timeout", "60"))
+    server = start_target_serve("moli", binary, 30, extra_args=("--" + layout,))
     try:
         client = await connect_raw_cdp(server.endpoint)
         try:

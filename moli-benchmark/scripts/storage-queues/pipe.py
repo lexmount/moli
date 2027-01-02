@@ -116,8 +116,6 @@ class Browser:
             str(binary),
             "serve",
             "--remote-debugging-pipe",
-            "--timeout",
-            "60",
             "--http-no-proxy",
             "*",
         ]

@@ -83,7 +83,6 @@ impl AppConfig {
                 config.server.enable_automation = args.enable_automation;
                 config.server.host = args.host.clone();
                 config.server.port = args.port;
-                config.server.timeout_secs = args.timeout;
                 config.server.remote_allow_origins = args.remote_allow_origins.clone();
                 if let Some(interval_ms) = args.screencast_interval {
                     if !config.browser.layout_policy().uses_real_layout() {
