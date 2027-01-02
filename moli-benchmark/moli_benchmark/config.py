@@ -104,6 +104,9 @@ def reserve_port() -> ReservedPort:
     last_error: BaseException | None = None
     for _ in range(512):
         port = _SERVER_PORT_RANDOM.randint(port_low, port_high)
+        # Fetch blocks port 10080 even on loopback, so the CDP driver cannot probe it.
+        if port == 10_080:
+            continue
         with _RESERVED_PORTS_LOCK:
             if port in _RESERVED_PORTS:
                 continue
