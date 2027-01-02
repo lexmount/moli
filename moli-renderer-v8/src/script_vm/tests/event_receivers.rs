@@ -453,3 +453,47 @@ fn removing_listeners_matches_the_object_even_if_options_revoke_it() {
     )
     .unwrap();
 }
+
+#[test]
+fn removing_a_listener_keeps_handlers_and_capture_registrations_separate() {
+    let mut vm = new_storage_page_task_executor_test_vm("https://listener-removal.test/");
+    vm.eval(
+        r#"(() => {
+          const child = document.body.appendChild(document.createElement('iframe')).contentWindow;
+          const remove = child.EventTarget.prototype.removeEventListener;
+          for (const target of [document.createElement('div'), document, window, child]) {
+            let calls = 0, otherCalls = 0;
+            function same(event) {
+              if (this === target && event.currentTarget === target) calls++;
+            }
+            const other = () => otherCalls++;
+            function check(expected, others) {
+              calls = otherCalls = 0;
+              target.dispatchEvent(new Event('click'));
+              if (calls !== expected || otherCalls !== others) throw Error('wrong listener removed');
+            }
+
+            const controller = new AbortController();
+            target.onclick = same;
+            target.addEventListener('click', other);
+            target.addEventListener('click', same, true);
+            target.addEventListener('click', same, {signal: controller.signal});
+            remove.call(target, 'click', same);
+            check(2, 1);
+            controller.abort();
+            target.addEventListener('click', same);
+            check(3, 1);
+            remove.call(target, 'click', same, true);
+            check(2, 1);
+            remove.call(target, 'click', same);
+            remove.call(target, 'click', same);
+            check(1, 1);
+            target.onclick = null;
+            check(0, 1);
+            remove.call(target, 'click', other);
+            check(0, 0);
+          }
+        })()"#,
+    )
+    .unwrap();
+}

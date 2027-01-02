@@ -93,6 +93,17 @@ impl EventCallbackRegistry {
         EventCallbackId(self.next_id)
     }
 
+    fn matches<'s>(
+        &self,
+        scope: &mut v8::PinScope<'s, '_>,
+        id: EventCallbackId,
+        callback: v8::Local<'s, v8::Object>,
+    ) -> bool {
+        self.records
+            .get(&id)
+            .is_some_and(|record| record.callback.matches(scope, callback))
+    }
+
     fn take_matching(
         &mut self,
         matches: impl Fn(WindowExecutionContextIdentity) -> bool,
@@ -168,7 +179,7 @@ impl PageScriptHost {
         if self
             .events
             .listener_callback_ids(target, event_type, capture)
-            .any(|id| self.event_callback_matches(scope, id, callback))
+            .any(|id| self.event_callbacks.matches(scope, id, callback))
         {
             return None;
         }
@@ -213,21 +224,19 @@ impl PageScriptHost {
         callback: v8::Local<'s, v8::Object>,
         capture: bool,
     ) -> bool {
-        let Some(callback_id) = self
-            .events
-            .listener_callback_ids(target, event_type, capture)
-            .find(|id| self.event_callback_matches(scope, *id, callback))
+        let (runtime, callbacks) = self.runtime_and_event_callbacks();
+        let Some(callback_id) =
+            runtime
+                .events
+                .remove_listener_where(target, event_type, capture, |id| {
+                    callbacks.matches(scope, id, callback)
+                })
         else {
             return false;
         };
-        let removed = self
-            .events
-            .remove_listener_by_id(target, event_type, callback_id, capture);
-        if removed {
-            self.unregister_abort_target_listener(callback_id);
-            self.release_event_callback(callback_id);
-        }
-        removed
+        self.unregister_abort_target_listener(callback_id);
+        self.release_event_callback(callback_id);
+        true
     }
 
     pub(crate) fn set_registered_event_handler_property<'s>(
@@ -398,18 +407,6 @@ impl PageScriptHost {
             self.unregister_abort_target_listener(callback_id);
             self.release_event_callback(callback_id);
         }
-    }
-
-    pub(crate) fn event_callback_matches<'s>(
-        &self,
-        scope: &mut v8::PinScope<'s, '_>,
-        id: EventCallbackId,
-        callback: v8::Local<'s, v8::Object>,
-    ) -> bool {
-        self.event_callbacks
-            .records
-            .get(&id)
-            .is_some_and(|record| record.callback.matches(scope, callback))
     }
 
     pub(crate) fn event_callback_value<'s>(
