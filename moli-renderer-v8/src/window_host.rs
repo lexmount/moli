@@ -42,6 +42,7 @@ use crate::native_bridge::OwnerDispatchScope;
 use crate::native_bridge::animation::css::queue_animation_start_for_listener_target;
 use crate::web_api_interfaces;
 use moli_selector::GetComputedStylePseudoElement;
+use moli_v8_util::CachedPrivateSlot;
 use moli_webapi::events::{
     construct_native_event,
     init::EventInit,
@@ -2081,11 +2082,19 @@ fn child_window_handle<'s>(
     object_child_window_handle(scope, object)
 }
 
+struct ChildWindowHandle;
+
+impl CachedPrivateSlot for ChildWindowHandle {
+    const NAME: &'static str = WINDOW_CHILD_CONTEXT_HANDLE_SLOT;
+}
+
 fn object_child_window_handle<'s>(
     scope: &mut v8::PinScope<'s, '_>,
     object: v8::Local<'s, v8::Object>,
 ) -> Option<crate::document_runtime::DomHandle> {
-    get_private_value(scope, object, WINDOW_CHILD_CONTEXT_HANDLE_SLOT)
+    // Child realms also write this key by name. Cache only the isolate's
+    // private symbol and always read the current wrapper's own value.
+    ChildWindowHandle::get(scope, object)
         .and_then(|value| dom_handle_from_marker_value(scope, value))
 }
 

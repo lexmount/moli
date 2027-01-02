@@ -426,6 +426,16 @@ fn fixed_event_dispatch_targets_are_receiver_local_with_shared_listeners() {
             globalThis.wrapper = new EventTarget();
             globalThis.ownerTarget = new EventTarget();
             globalThis.wrapperTarget = new EventTarget();
+            // Read both overrides before either binding exists, then bind
+            // them independently below. The initial misses are not permanent.
+            for (const target of [owner, wrapper]) {
+                const listener = () => {};
+                target.addEventListener('before', listener);
+                target.removeEventListener('before', listener);
+                const before = new Event('before');
+                if (!target.dispatchEvent(before) || before.target !== target)
+                    throw Error('unexpected initial dispatch target');
+            }
             globalThis.traps = 0;
             globalThis.invalidWrapper = new Proxy(wrapper, {
                 get() {traps++; throw Error('get trap');},
