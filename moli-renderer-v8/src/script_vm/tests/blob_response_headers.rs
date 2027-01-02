@@ -218,3 +218,26 @@ async fn blob_url_subresources_use_the_top_level_site_but_navigation_does_not() 
     page.eval(&format!("URL.revokeObjectURL({raw:?})")).unwrap();
     assert!(navigate().is_err());
 }
+
+#[test]
+fn null_and_stream_response_clones_detach_their_headers() {
+    let mut vm = new_parsed_test_vm("https://fetch.test/", "<!doctype html><body>");
+    let result = vm
+        .eval(
+            r#"
+(() => {
+  const rows = [];
+  for (const body of [null, new ReadableStream({start(c) { c.close(); }})]) {
+    const source = new Response(body, {headers: {'X-Test': 'old'}});
+    const clone = source.clone();
+    clone.headers.set('X-Test', 'new');
+    rows.push(body === null ? clone.body === null : clone.body !== source.body,
+      source.bodyUsed, source.headers.get('X-Test'), clone.headers.get('X-Test'));
+  }
+  return rows.join('|');
+})()
+"#,
+        )
+        .unwrap();
+    assert_eq!(result, "true|false|old|new|true|false|old|new");
+}
