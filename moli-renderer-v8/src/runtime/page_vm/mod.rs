@@ -1518,7 +1518,7 @@ impl PageVmRuntimeHooks {
                 "replacement PageVm did not retain its page runtime task source"
             );
             let renderer_document_isolate_bootstrap =
-                environment.bootstrap_replacement_document_isolate()?;
+                environment.bootstrap_replacement_document_isolate();
             return Ok(PageVmRendererDocumentIsolateBootstrap {
                 window_identity: environment.window_identity().clone(),
                 renderer_document_isolate_bootstrap,

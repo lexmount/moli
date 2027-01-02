@@ -653,6 +653,9 @@ pub(super) fn install_constructor_template_bindings<'s>(
             }
             StorageBucketTemplateMethodsDeclaration::initialize_prototype_template(scope, proto);
         }
+        "DOMStringMap" => {
+            element::install_dom_string_map_template_bindings(scope, template);
+        }
         "DOMTokenList" => {
             element::install_dom_token_list_template_bindings(scope, template);
         }

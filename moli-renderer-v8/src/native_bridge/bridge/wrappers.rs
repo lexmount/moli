@@ -136,7 +136,9 @@ impl NativeDomBridge {
             .instantiate_wrapper(scope, host_ptr, handle, reflector_id);
         if let Some(owner) = native_owner {
             let owner = v8::Local::new(scope, owner);
-            assert!(wrapper.set_internal_field(super::super::WRAPPER_HOST_FIELD, owner.into()));
+            // Only a NewObject computed style can have a different producer.
+            let index = moli_webapi::css_declarations::STYLE_PROPERTIES.offset(wrapper)?;
+            assert!(wrapper.set_internal_field(index, owner.into()));
         }
         if identity == BridgeWrapperIdentity::Canonical {
             self.identity.cache_wrapper(scope, reflector_id, wrapper);

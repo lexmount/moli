@@ -464,7 +464,13 @@ fn platform_wrappers_distinguish_native_node_handles_from_type_fields() {
                 let owner = v8::Local::<v8::Object>::try_from(id).unwrap();
                 assert_eq!(owner, values.get_index(scope, 0).unwrap());
             }
+            if name == "CSSStyleProperties" {
+                assert!(v8::Local::<v8::Value>::try_from(id).unwrap().is_undefined());
+                let field = target.get_internal_field(scope, 1).unwrap();
+                assert!(v8::Local::<v8::Number>::try_from(field).unwrap().value() > 0.);
+            }
             let payload_width = match name {
+                "CSSStyleProperties" => Some(2),
                 "NamedNodeMap" | "Selection" => Some(1),
                 "NodeList" | "HTMLCollection" => Some(if matches!(index, 5 | 23) { 3 } else { 2 }),
                 "DOMRect" => Some(4),
@@ -485,7 +491,11 @@ fn platform_wrappers_distinguish_native_node_handles_from_type_fields() {
                 assert!(target.set_internal_field(0, id));
                 continue;
             }
-            if matches!(index, 0 | 11 | 12 | 26) {
+            if matches!(name, "DOMTokenList" | "DOMStringMap") {
+                assert_eq!(target.internal_field_count(), 1, "{name}");
+                assert!(moli_webapi_declare::web_api_object_handle(scope, target).is_some());
+                assert!(!instance.implements(scope, crate::web_api_interfaces::Node::DESCRIPTOR));
+            } else if matches!(index, 0 | 11 | 12 | 26) {
                 assert_eq!(target.internal_field_count(), 1, "{name} at {index}");
                 assert!(instance.implements(scope, crate::web_api_interfaces::Node::DESCRIPTOR));
                 assert!(v8::Local::<v8::Uint32>::try_from(id).is_err());

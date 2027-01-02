@@ -75,8 +75,8 @@ impl ExposedInterfaceTemplateRegistry {
             .collect::<Vec<_>>();
         // Wrapper descriptors reserve host storage even when the public
         // interface has an illegal constructor.
-        for descriptor in crate::context_bootstrap::bridge_descriptor::node_bridge_descriptors() {
-            if let Some(id) = metadata.id_by_name(descriptor.interface.name())
+        for interface in crate::native_bridge::bindings::reflector_interfaces() {
+            if let Some(id) = metadata.id_by_name(interface.name())
                 && !matches!(templates[id.index()].builder, TemplateBuilder::Override(_))
             {
                 templates[id.index()].builder = TemplateBuilder::Reflector;

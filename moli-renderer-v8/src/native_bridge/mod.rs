@@ -96,8 +96,8 @@ pub(crate) const ENTERED_CHILD_WINDOW_HANDLE_SLOT: &str = "__moliEnteredChildWin
 pub(crate) use bridge::wrapped_handle_value;
 pub(super) use bridge::*;
 
-// Native wrappers with an explicit host reserve field zero for Web IDL
-// and field one for the reflector or collection descriptor.
+// Legacy three-field wrappers carry a guarded type, a descriptor and
+// the producer's realm. Canonical templates use their own payload layout.
 pub(crate) const WRAPPER_HOST_FIELD: usize = 2;
 pub(super) use context_host::*;
 pub(crate) use document::install_document_template_bindings;

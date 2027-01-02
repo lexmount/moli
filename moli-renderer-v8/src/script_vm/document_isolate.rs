@@ -561,13 +561,10 @@ impl RendererPageScriptEnvironment {
 
     pub(crate) fn bootstrap_replacement_document_isolate(
         &self,
-    ) -> Result<RendererDocumentIsolateBootstrap> {
-        let bridge_bindings = self
-            .inner
-            .renderer_document_isolate
-            .build_bridge_bindings()?;
+    ) -> RendererDocumentIsolateBootstrap {
+        let bridge_bindings = NativeBridgeBindings::deferred();
         let isolate_backend = self.inner.inspector_isolate_backend.clone();
-        Ok(RendererDocumentIsolateBootstrap {
+        RendererDocumentIsolateBootstrap {
             initial_document_environment: None,
             renderer_document_isolate: self.inner.renderer_document_isolate.clone(),
             bridge_bindings,
@@ -576,7 +573,7 @@ impl RendererPageScriptEnvironment {
             page_inspector: DocumentInspectorBinding::new(isolate_backend)
                 .with_output_journal(self.output_journal()),
             renderer_page_script_environment: Some(self.clone()),
-        })
+        }
     }
 
     pub(super) fn install_initial_main_window_proxy(
@@ -781,12 +778,6 @@ impl RendererIsolateHandle {
             .as_ref()
             .expect("document isolate Inspector backend missing before ScriptVm drop")
             .handle()
-    }
-
-    fn build_bridge_bindings(&self) -> Result<NativeBridgeBindings> {
-        let holder = self.inner.borrow();
-        let isolate_ptr = unsafe { holder.isolate.as_raw_isolate_ptr() };
-        Ok(NativeBridgeBindings::deferred(isolate_ptr))
     }
 
     pub(super) fn with_renderer_document_isolate_and_inspector_mut<T>(
@@ -1040,9 +1031,8 @@ impl RendererIsolateHolder {
                 .io_ref()
                 .environment_notifier(),
         );
-        let isolate_ptr = unsafe { isolate.as_raw_isolate_ptr() };
         let isolate_bootstrap = IsolateBootstrapCache::default();
-        let bridge_bindings = NativeBridgeBindings::deferred(isolate_ptr);
+        let bridge_bindings = NativeBridgeBindings::deferred();
 
         let devtools_target_shutdown_registration = devtools_target_shutdown_registry
             .map(|registry| registry.register(inspector_backend.devtools_target()))

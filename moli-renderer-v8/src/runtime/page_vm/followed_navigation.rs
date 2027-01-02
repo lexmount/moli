@@ -1354,7 +1354,7 @@ impl PageVm {
             let bootstrap = if moli_url::is_about_blank(final_url)
                 && let Some(inherited) = initial_document_environment
             {
-                let mut bootstrap = environment.bootstrap_replacement_document_isolate()?;
+                let mut bootstrap = environment.bootstrap_replacement_document_isolate();
                 bootstrap.initial_document_environment =
                     Some(inherited.take(environment.isolate_identity_key())?);
                 Some(bootstrap)

@@ -51,6 +51,13 @@ globalThis.identityInline = identityGcTarget.style;
         for index in 0..probes.length() {
             let wrapper =
                 v8::Local::<v8::Object>::try_from(probes.get_index(scope, index).unwrap()).unwrap();
+            assert_eq!(wrapper.internal_field_count(), 2);
+            let producer = wrapper.get_internal_field(scope, 0).unwrap();
+            assert!(
+                v8::Local::<v8::Value>::try_from(producer)
+                    .unwrap()
+                    .is_undefined()
+            );
             let id = wrapper.get_internal_field(scope, 1).unwrap();
             let id = v8::Local::<v8::Number>::try_from(id).unwrap().value() as u64;
             assert_eq!(
