@@ -82,3 +82,30 @@ async fn iir_filter_offline_processing_and_automatic_pull() {
         "[]"
     );
 }
+
+#[test]
+fn iir_denominator_normalization_does_not_alias_caller_arrays() {
+    let mut vm = new_storage_test_vm("https://webaudio.test/");
+    vm.exec(
+        r#"
+        globalThis.renderResult = 'pending';
+        (async () => {
+            const ctx = new OfflineAudioContext(1, 16, 8192);
+            const source = ctx.createBufferSource();
+            source.buffer = ctx.createBuffer(1, 8, ctx.sampleRate);
+            source.buffer.getChannelData(0)[0] = 1;
+            const numerator = [1], denominator = [2, -1];
+            const filter = ctx.createIIRFilter(numerator, denominator);
+            source.connect(filter).connect(ctx.destination);
+            numerator[0] = 0;
+            denominator[1] = 0;
+            source.start();
+            const result = await ctx.startRendering();
+            return result.getChannelData(0).slice(0, 4).join('|');
+        })().then(value => renderResult = value, error => renderResult = String(error));
+        "#,
+        None,
+    )
+    .unwrap();
+    assert_eq!(vm.eval("renderResult").unwrap(), "0.5|0.25|0.125|0.0625");
+}
