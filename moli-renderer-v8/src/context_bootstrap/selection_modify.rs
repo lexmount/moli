@@ -58,7 +58,16 @@ fn selection_modify_target_in_editing_host<'s>(
     let node_handle = callback_value_dom_handle(scope, node.into())?;
     let target = {
         let runtime = unsafe { &*host_ptr };
-        let editing_host = contenteditable_editing_host(runtime, node_handle)?;
+        let Some(editing_host) = contenteditable_editing_host(runtime, node_handle) else {
+            // collapse() can move the caret outside the focused editor.
+            // Suppress document navigation only while that editor has focus.
+            let dom = runtime.dom_host();
+            let active = dom.active_element_raw()?;
+            return (dom.owner_document_handle(active) == dom.owner_document_handle(node_handle)
+                && contenteditable_editing_host(runtime, active) == Some(active)
+                && !dom.dom().contains(active, node_handle))
+            .then_some(None);
+        };
         native_selection_modify_target_in_editing_host(
             runtime,
             editing_host,
