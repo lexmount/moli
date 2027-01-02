@@ -84,13 +84,37 @@ impl PageScriptHost {
     ) -> Vec<FrameDocumentTaskOwner> {
         let mut documents = Vec::new();
         for binding in bindings {
-            if self.settle_style_load_event(binding).settled()
-                && !documents.contains(&binding.owner())
-            {
-                documents.push(binding.owner());
+            let owner = binding.owner();
+            let is_late_stylesheet = self
+                .frame_owner_store
+                .is_style_load_after_domcontentloaded(binding);
+            if !self.settle_style_load_event(binding).settled() {
+                continue;
+            }
+
+            if !documents.contains(&owner) {
+                documents.push(owner);
+            }
+            if is_late_stylesheet {
+                self.request_css_images_at_turn_end(owner);
             }
         }
         documents
+    }
+
+    pub(crate) fn document_handle_of_task_owner(
+        &self,
+        owner: FrameDocumentTaskOwner,
+    ) -> Option<DomHandle> {
+        if self.current_main_document_task_owner() == Some(owner) {
+            return Some(self.document_handle());
+        }
+        let (child, current_owner) = self
+            .frame_owner_store
+            .current_child_document_task_target(owner.document_owner())?;
+        (current_owner == owner)
+            .then(|| self.child_browsing_context_document_handle(child))
+            .flatten()
     }
 
     pub(in crate::native_bridge::context_host) fn child_document_has_script_blocking_stylesheets(

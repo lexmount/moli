@@ -20,6 +20,16 @@ impl DocumentRuntime {
             })
     }
 
+    pub(crate) fn request_css_images_before_load_in_current_scope(
+        scope: &mut v8::PinScope<'_, '_>,
+        host_ptr: *mut PageScriptHost,
+        document: DomHandle,
+    ) {
+        let references = unsafe { &*host_ptr }.css_images_before_load(document);
+
+        Self::prepare_css_images_in_current_scope(scope, host_ptr, &references, true);
+    }
+
     /// Start requests for the computed images selected by this render.
     pub(crate) fn prepare_css_images_in_current_scope(
         scope: &mut v8::PinScope<'_, '_>,

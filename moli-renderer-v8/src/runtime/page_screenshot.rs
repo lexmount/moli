@@ -10,7 +10,7 @@ use moli_layout::{
 use moli_page_types::{LayoutPolicy, ViewportSurface};
 use moli_paint::RasterCache;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 #[cfg(feature = "devtools")]
 use super::RendererDevToolsPageReply;
@@ -19,6 +19,19 @@ use super::{PageVm, RendererDocumentLifecycleIdentity};
 use crate::raster_worker::RendererRasterStream;
 
 mod vision;
+
+/// Bounds all waits of one screenshot, also on a page that keeps adding images,
+/// and all waits for one image, also in later screenshots.
+const CSS_IMAGE_CAPTURE_WAIT: Duration = Duration::from_secs(2);
+
+/// A screenshot that lets the owner run other turns until CSS images are ready.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct CssImageCaptureWait {
+    /// When to look again if no Page activity comes first.
+    pub(super) wake_at: Instant,
+    /// When the screenshot stops waiting for any image.
+    pub(super) deadline: Instant,
+}
 
 #[derive(Default)]
 struct PaintFragmentProfile {
@@ -257,6 +270,35 @@ impl RendererCaptureScreenshotRequest {
 }
 
 impl PageVm {
+    /// How long a screenshot should wait for CSS images whose data has arrived.
+    /// Their decodes complete in Page tasks, so the owner has to run other turns
+    /// meanwhile. Images still on the network are not waited for.
+    ///
+    /// `started_deadline` is the deadline of a wait that this screenshot has
+    /// already begun.
+    pub(super) fn css_image_wait_for_capture(
+        &self,
+        now: Instant,
+        started_deadline: Option<Instant>,
+    ) -> Option<CssImageCaptureWait> {
+        if !self.layout_configuration.policy.is_realtime() || self.vm().is_debugger_paused() {
+            return None;
+        }
+
+        let deadline = started_deadline.unwrap_or(now + CSS_IMAGE_CAPTURE_WAIT);
+        if now >= deadline {
+            return None;
+        }
+
+        let decode_wait_end = self
+            .vm()
+            .css_image_decode_wait_end(now, CSS_IMAGE_CAPTURE_WAIT)?;
+        Some(CssImageCaptureWait {
+            wake_at: decode_wait_end.min(deadline),
+            deadline,
+        })
+    }
+
     /// Captures an explicit screenshot using the current screen publication
     /// when its retained geometry has the inputs required for paint.
     pub(super) fn capture_screenshot(

@@ -1115,6 +1115,7 @@ pub(crate) struct PageScriptHost {
     lazy_media_load_candidates: HashSet<DomHandle>,
     canvas_resources: canvas_resources::CanvasResourceStore,
     image_resources: image_resources::ImageResourceStore,
+    documents_before_load: Vec<FrameDocumentTaskOwner>,
     svg_use_resources: svg_use::SvgUseResources,
     next_image_decode_id: u64,
     pending_image_decode_requests: HashMap<ImageDecodeRequestId, PendingImageDecodeRequest>,

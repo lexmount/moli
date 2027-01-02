@@ -453,6 +453,58 @@ impl super::PageScriptHost {
             .paint_snapshot(DocumentRuntime::css_image_fetch_enabled(self))
     }
 
+    /// Chromium updates the styles between `DOMContentLoaded` and its check for
+    /// `load`. The images of the elements that are rendered by then hold `load`
+    /// back. While a stylesheet that the parser found is pending, there are none
+    /// yet. `request_css_images_at_turn_end` asks again when a script removes it.
+    pub(crate) fn css_images_before_load(
+        &self,
+        document: DomHandle,
+    ) -> Vec<moli_layout::LayoutCssImageReference<DomHandle>> {
+        if !self.layout_policy().is_realtime()
+            || !DocumentRuntime::css_image_fetch_enabled(self)
+            || unsafe { &*self.document_runtime }.has_pending_render_blocking_stylesheet(document)
+        {
+            return Vec::new();
+        }
+
+        crate::layout_renderer::rendered_css_images(self, document).unwrap_or_else(|error| {
+            tracing::debug!(%error, "no layout to select the CSS images before load");
+            Vec::new()
+        })
+    }
+
+    /// `load` of this document can come next, and its CSS images hold `load`
+    /// back. The rest of the turn and its microtasks can still show or hide
+    /// elements, or replace the document.
+    pub(super) fn request_css_images_at_turn_end(&mut self, owner: FrameDocumentTaskOwner) {
+        if !self.documents_before_load.contains(&owner) {
+            self.documents_before_load.push(owner);
+        }
+    }
+
+    pub(crate) fn take_documents_before_load(&mut self) -> Vec<DomHandle> {
+        std::mem::take(&mut self.documents_before_load)
+            .into_iter()
+            .filter_map(|owner| self.document_handle_of_task_owner(owner))
+            .collect()
+    }
+
+    /// Until when a capture can wait for CSS images whose data has arrived, but
+    /// which no paint can use yet. Captures wait `longest_wait` for each image.
+    /// The decode of a replaced Document never completes, so it does not count.
+    pub(crate) fn css_image_decode_wait_end(
+        &self,
+        now: std::time::Instant,
+        longest_wait: std::time::Duration,
+    ) -> Option<std::time::Instant> {
+        self.image_resources
+            .css
+            .decode_wait_end(now, longest_wait, |owner| {
+                self.document_task_owner_is_current(owner)
+            })
+    }
+
     #[cfg(test)]
     pub(crate) fn css_image_resource_observability_for_test(
         &self,

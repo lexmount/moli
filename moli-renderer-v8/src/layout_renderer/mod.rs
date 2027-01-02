@@ -1,4 +1,6 @@
 mod container_feedback;
+mod css_images;
+pub(crate) use css_images::rendered_css_images;
 mod inline_svg;
 mod inline_svg_html;
 pub(crate) use inline_svg::PageSvgLayoutSource;

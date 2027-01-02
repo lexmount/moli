@@ -387,6 +387,30 @@ impl DocumentRuntime {
                 })
     }
 
+    /// Chromium holds back the rendering until the stylesheets before the body
+    /// and all their imports are there. The parser waits for a `<link>` in the
+    /// body, so none of those is pending any more when parsing has ended.
+    pub(crate) fn has_pending_render_blocking_stylesheet(&self, document: DomHandle) -> bool {
+        let has_pending_operation = self
+            .pending_stylesheet_operations_for_document(document)
+            .next()
+            .is_some();
+
+        has_pending_operation
+            || self
+                .stylesheet_lifecycle
+                .owner_states
+                .link_states()
+                .any(|(owner, state)| {
+                    state.is_pending()
+                        && self.dom_host.owner_document_handle(owner) == Some(document)
+                        && self.stylesheet_lifecycle.fetches.owns_blocking_link_fetch(
+                            NodeId::new(owner.index()),
+                            state.active_load().fetch(),
+                        )
+                })
+    }
+
     pub(super) fn request_parser_if_stylesheet_blockers_released(&self, had_pending_blocker: bool) {
         if had_pending_blocker && self.parser_blocking_stylesheet_release_is_ready() {
             self.request_main_parser_continuation_if_active();

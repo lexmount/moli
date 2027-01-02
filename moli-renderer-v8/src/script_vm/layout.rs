@@ -536,6 +536,16 @@ impl ScriptVm {
         })?
     }
 
+    pub(crate) fn css_image_decode_wait_end(
+        &self,
+        now: std::time::Instant,
+        longest_wait: std::time::Duration,
+    ) -> Option<std::time::Instant> {
+        self._context_host
+            .borrow()
+            .css_image_decode_wait_end(now, longest_wait)
+    }
+
     #[cfg(test)]
     pub(crate) fn css_image_resource_is_ready_for_test(&self, resolved_url: &str) -> bool {
         let host = self._context_host.borrow();
@@ -574,6 +584,19 @@ impl ScriptVm {
             observability.publishes,
             observability.cached,
         )
+    }
+
+    pub(super) fn request_css_images_of_documents_before_load(&mut self) {
+        let documents = self._context_host.borrow_mut().take_documents_before_load();
+        for document in documents {
+            self.request_css_images_before_load(document);
+        }
+    }
+
+    pub(super) fn request_css_images_before_load(&mut self, document: DomHandle) {
+        let references = self._context_host.borrow().css_images_before_load(document);
+
+        self.prepare_css_images_for_paint(&references, true);
     }
 
     fn prepare_css_images_for_paint(

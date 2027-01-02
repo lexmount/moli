@@ -627,7 +627,11 @@ impl<'loader, 'state> ParserDriver<'loader, 'state> {
             } => {
                 let vm = page_vm.vm_mut();
                 vm.publish_ready_stylesheet_results();
-                if !vm.document_runtime.has_all_blocking_stylesheets_resolved() {
+                let document = vm.document_runtime.document_handle();
+                if !vm
+                    .document_runtime
+                    .parser_blocking_stylesheets_ready_for_document(document)
+                {
                     return Ok(suspend_parser_for_stylesheet_page_task(
                         owner,
                         pending_parsing_blocking_wait,

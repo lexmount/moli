@@ -33,7 +33,7 @@ fn viewport_screencast_request(
     }
 }
 
-async fn dispatch_main_document_domcontentloaded_for_rendering_test(
+pub(super) async fn dispatch_main_document_domcontentloaded_for_rendering_test(
     page_vm: &mut PageVm,
 ) -> anyhow::Result<crate::frame_owner_model::FrameDocumentTaskOwner> {
     let owner = page_vm
@@ -81,6 +81,7 @@ async fn wait_for_css_image(
     .unwrap_or_else(|_| panic!("CSS image must decode: {image_url}"));
 }
 
+mod css_images_before_load;
 mod document_events;
 mod form_controls;
 mod layout_geometry;

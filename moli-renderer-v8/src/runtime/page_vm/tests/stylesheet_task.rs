@@ -3277,6 +3277,93 @@ document.head.append(blockingImport);
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn the_images_before_load_are_selected_after_the_imports_of_a_linked_stylesheet() {
+    run_page_vm_async_test(async move {
+        let (base_url, server) = spawn_path_response_http_server(vec![
+            (
+                "/root.css",
+                "HTTP/1.1 200 OK",
+                "@import './hide.css';".to_owned(),
+                Duration::ZERO,
+            ),
+            (
+                "/hide.css",
+                "HTTP/1.1 200 OK",
+                "i { display: none !important }".to_owned(),
+                Duration::from_millis(100),
+            ),
+        ])
+        .await;
+        let loader = crate::network::ResourceRequestClient::new(&FetchConfig::default())?;
+        loader.set_optional_resource_fetch_mask(
+            crate::protocol_types::OptionalResourceFetchMask::IMAGE,
+        );
+        let (mut page_vm, _resource_source, mut wake_rx) =
+            page_vm_with_bound_task_sources_and_owner_wake(
+                &loader,
+                Url::parse(&format!("{base_url}/page.html"))?,
+            );
+        page_vm
+            .vm_mut()
+            .set_layout_policy(moli_page_types::LayoutPolicy::Realtime);
+        page_vm.vm_mut().eval(
+            r#"
+            document.head.innerHTML = `<link id=root rel=stylesheet href=/root.css><style>
+                i { display: block; background: url(/hidden.png) }
+                p { background: url(/shown.png) }
+            </style>`;
+            document.body.innerHTML = '<i></i><p></p>';
+            "#,
+        )?;
+        let inputs = [parser_captured_stylesheet_input_for_test(&page_vm, "root")];
+        note_parser_captured_stylesheet_inputs_for_test(&mut page_vm, &inputs);
+        page_vm
+            .vm_mut()
+            .prime_document_lifecycle_and_publish_stylesheets();
+        let selected_images = |page_vm: &PageVm| {
+            let host = page_vm.vm().context_host_weak_for_test().upgrade().unwrap();
+            let host = host.borrow();
+            host.css_images_before_load(host.document_handle())
+                .into_iter()
+                .map(|image| image.resolved_url)
+                .collect::<Vec<_>>()
+        };
+
+        assert!(selected_images(&page_vm).is_empty());
+
+        for stylesheet in ["root", "import"] {
+            wait_for_stylesheet_source(&mut wake_rx, RendererOwnerWakeSource::NetworkingTask).await;
+            assert!(
+                page_vm
+                    .run_exact_selected_page_task_for_test(
+                        PageSelectedTaskTestSelector::StylesheetCompletion,
+                        &loader,
+                    )
+                    .await?,
+                "the {stylesheet} stylesheet should arrive"
+            );
+            if stylesheet == "root" {
+                assert!(selected_images(&page_vm).is_empty());
+            }
+        }
+        let event = take_next_link_element_event_task_for_test(&mut page_vm)
+            .expect("the link should be ready with its import");
+        page_vm
+            .run_claimed_dom_manipulation_task_through_selected_dispatcher_for_test(
+                crate::page_task_queue::RendererPageDomManipulationTask::ConnectedStyleEvent(event),
+                &loader,
+            )
+            .await?;
+
+        assert_eq!(selected_images(&page_vm), [format!("{base_url}/shown.png")]);
+        server.await?;
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .expect("the images should be selected after the import");
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn removing_pending_parser_blocking_link_releases_parser_without_an_event() {
     run_page_vm_async_test(async move {
         let (base_url, server) = spawn_path_response_http_server(vec![(
